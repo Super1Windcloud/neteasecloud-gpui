@@ -94,7 +94,7 @@ fn title_segments(
     colors: ColorTokens,
 ) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
     let subtitle_style = subtitle_style(colors);
-    let hit_style = super::match_highlight();
+    let hit_style = super::match_highlight(colors.background);
 
     let mut segments: Vec<(std::ops::Range<usize>, HighlightStyle)> = Vec::new();
     let mut cursor = subtitle.start;
@@ -249,7 +249,7 @@ mod tests {
         let shape = |keyword: &str| {
             title_segments(&display.title, &subtitle, keyword, colors)
                 .into_iter()
-                .map(|(range, style)| (range, style.color == Some(link_blue())))
+                .map(|(range, style)| (range, style.color == Some(link_blue(colors.background))))
                 .collect::<Vec<_>>()
         };
         assert_eq!(

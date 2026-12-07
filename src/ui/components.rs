@@ -258,7 +258,7 @@ pub(super) fn artist_label(
                 let name = collapse_whitespace(name);
                 text.push_str(&name);
                 // 每段单独算区间再平移到整串：拼接多段时各段偏移不同。
-                hits.extend(match_highlights(&name, start, keyword));
+                hits.extend(match_highlights(&name, start, keyword, colors.background));
             }
             None => {
                 text.push_str("未知歌手");

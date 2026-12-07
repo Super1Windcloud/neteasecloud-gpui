@@ -74,6 +74,7 @@ pub fn open_collect_window(parent: &Window, songs: Vec<Song>, cx: &mut App) {
         return;
     };
     match gpui_kit::open_window(options, cx, move |window, cx| {
+        crate::ui::theme::observe_window(window, cx);
         #[cfg(target_os = "macos")]
         hide_traffic_lights(window, true);
         window.on_window_should_close(cx, |_, cx| {

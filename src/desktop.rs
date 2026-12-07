@@ -433,7 +433,8 @@ pub fn toggle_maximize(window: &Window) {
     window.zoom_window();
 }
 
-pub fn configure_window(window: &Window, cx: &App) {
+pub fn configure_window(window: &Window, cx: &mut App) {
+    crate::ui::theme::observe_window(window, cx);
     window.on_window_should_close(cx, |window, cx| {
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         {

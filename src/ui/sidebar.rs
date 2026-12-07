@@ -70,13 +70,12 @@ fn page_header(colors: ColorTokens) -> impl IntoElement {
                 .justify_center()
                 .rounded_full()
                 .bg(colors.primary)
-                .text_color(colors.primary_foreground)
                 .child(
                     svg()
                         .path("icons/logo/logo.svg")
                         .size(px(27.))
                         .flex_none()
-                        .text_color(colors.primary_foreground),
+                        .text_color(white()),
                 ),
         )
         .child(

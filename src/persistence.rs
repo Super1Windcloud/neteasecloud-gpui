@@ -43,6 +43,15 @@ struct WriterState {
     stopping: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppearancePreference {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
 #[derive(Deserialize, Serialize)]
 pub struct PlaybackState {
     #[serde(default)]
@@ -174,6 +183,20 @@ impl Persistence {
         }
     }
 
+    pub fn load_appearance(&self) -> io::Result<AppearancePreference> {
+        match fs::read(self.directory.join("appearance.json")) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                Ok(AppearancePreference::default())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    pub fn save_appearance(&self, preference: AppearancePreference) -> io::Result<()> {
+        write_json(&self.directory, "appearance.json", &preference)
+    }
+
     pub fn load_playback(&self) -> Option<PlaybackState> {
         let bytes = fs::read(self.directory.join("playback.json")).ok()?;
         serde_json::from_slice(&bytes).ok()
@@ -208,7 +231,7 @@ fn write_loop(directory: PathBuf, writer: Arc<Writer>) {
             slot.writing = true;
             slot.pending.take().unwrap()
         };
-        if let Err(error) = write_playback(&directory, &state) {
+        if let Err(error) = write_json(&directory, "playback.json", &state) {
             log::warn!("保存播放缓存失败：{error}");
         }
         let mut slot = writer.state.lock().unwrap();
@@ -217,13 +240,13 @@ fn write_loop(directory: PathBuf, writer: Arc<Writer>) {
     }
 }
 
-fn write_playback(directory: &Path, state: &PlaybackState) -> io::Result<()> {
+fn write_json(directory: &Path, name: &str, value: &impl Serialize) -> io::Result<()> {
     fs::create_dir_all(directory)?;
     let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
-    serde_json::to_writer(&mut temporary, state).map_err(io::Error::other)?;
+    serde_json::to_writer(&mut temporary, value).map_err(io::Error::other)?;
     temporary.as_file().sync_all()?;
     temporary
-        .persist(directory.join("playback.json"))
+        .persist(directory.join(name))
         .map_err(|error| error.error)?;
     #[cfg(unix)]
     fs::File::open(directory)?.sync_all()?;
@@ -405,5 +428,23 @@ mod tests {
             .unwrap();
         assert!(!timeout.timed_out());
         assert!(directory.path().join("playback.json").is_file());
+    }
+
+    #[test]
+    fn appearance_defaults_to_system_and_round_trips_each_choice() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Persistence::at(directory.path().join("data"));
+        assert_eq!(
+            store.load_appearance().unwrap(),
+            AppearancePreference::System
+        );
+        for preference in [
+            AppearancePreference::Dark,
+            AppearancePreference::Light,
+            AppearancePreference::System,
+        ] {
+            store.save_appearance(preference).unwrap();
+            assert_eq!(store.load_appearance().unwrap(), preference);
+        }
     }
 }

@@ -189,12 +189,12 @@ impl MainWindow {
             .filter(|color| color.s >= 0.08)?
             .h;
         let dark = Theme::global(cx).tokens.colors.background.l < 0.5;
-        // HSV(h, 1, 1, .1) / HSV(h, .55, 1, .4)，换成 GPUI 原生 HSL。
+        // 深色歌单的封面色保持较低透明度，避免压低页头文字的对比度。
         Some(hsla(
             hue,
             1.,
-            if dark { 0.725 } else { 0.5 },
-            if dark { 0.4 } else { 0.1 },
+            if dark { 0.65 } else { 0.5 },
+            if dark { 0.22 } else { 0.1 },
         ))
     }
 }

@@ -1,6 +1,6 @@
 use std::{borrow::Cow, ops::Range};
 
-use gpui::SharedString;
+use gpui::{Hsla, SharedString};
 
 use crate::ui::theme::link_blue;
 
@@ -64,9 +64,9 @@ pub(in crate::ui) fn keyword_ranges(text: &str, keyword: &str) -> Vec<Range<usiz
         .collect()
 }
 
-pub(super) fn match_highlight() -> gpui::HighlightStyle {
+pub(super) fn match_highlight(background: Hsla) -> gpui::HighlightStyle {
     gpui::HighlightStyle {
-        color: Some(link_blue()),
+        color: Some(link_blue(background)),
         ..Default::default()
     }
 }
@@ -76,16 +76,21 @@ pub(in crate::ui) fn match_highlights(
     text: &str,
     offset: usize,
     keyword: &str,
+    background: Hsla,
 ) -> Vec<(Range<usize>, gpui::HighlightStyle)> {
-    let style = match_highlight();
+    let style = match_highlight(background);
     keyword_ranges(text, keyword)
         .into_iter()
         .map(|range| (range.start + offset..range.end + offset, style))
         .collect()
 }
 
-pub(in crate::ui) fn text_with_matches(text: SharedString, keyword: &str) -> gpui::StyledText {
-    let hits = match_highlights(&text, 0, keyword);
+pub(in crate::ui) fn text_with_matches(
+    text: SharedString,
+    keyword: &str,
+    background: Hsla,
+) -> gpui::StyledText {
+    let hits = match_highlights(&text, 0, keyword, background);
     gpui::StyledText::new(text).with_highlights(hits)
 }
 

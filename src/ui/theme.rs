@@ -1,5 +1,15 @@
-use gpui::{App, Hsla, Pixels, px, rgb};
-use gpui_kit::component::Theme;
+use gpui::{App, Global, Hsla, Pixels, Window, WindowAppearance, px, rgb};
+use gpui_kit::component::{Theme, ThemeMode};
+
+pub(super) use crate::persistence::AppearancePreference;
+use crate::persistence::Persistence;
+
+struct Appearance {
+    preference: AppearancePreference,
+    persistence: Persistence,
+}
+
+impl Global for Appearance {}
 
 /// Dolphin 字体在 .ttf **内部**声明的 family 名称。
 ///
@@ -41,13 +51,14 @@ pub const PRESSED_OPACITY: f32 = 0.8;
 /// 「按住后把鼠标移出图标」时因失去 hover、退回更浅的底色而双重变淡。
 pub const PRESSED_ICON_ALPHA: f32 = 0.4;
 
-/// 评论区昵称、搜索命中这类「点进去会到另一个地方」的文字用的蓝，
-/// 照搬官方设计稿的值（偏灰的蓝，不是纯蓝）。
-///
-/// 写成函数而不是 `const`：`Hsla` 只有 `From<Rgba>` 实现，编译期求不了值。
-/// 不放进 `ColorTokens`：token 随主题切换整体换掉，而这个蓝不跟随明暗主题。
-pub fn link_blue() -> Hsla {
-    rgb(0x5975B2).into()
+/// 按实际底色选择链接色，黑胶页和评论页也沿用各自的背景。
+pub(super) fn link_blue(background: Hsla) -> Hsla {
+    rgb(if background.l < 0.5 {
+        0x93b6f5
+    } else {
+        0x5975b2
+    })
+    .into()
 }
 
 /// 从与图标相同的资源目录读取并注册字体。
@@ -70,25 +81,89 @@ pub fn load_fonts(cx: &mut App) -> gpui::Result<()> {
     cx.text_system().add_fonts(fonts)
 }
 
-pub fn init(cx: &mut App) {
-    let ink = Hsla::from(rgb(0x283248));
+pub fn init(persistence: Persistence, cx: &mut App) {
+    let preference = persistence.load_appearance().unwrap_or_else(|error| {
+        log::warn!("读取外观设置失败：{error}");
+        AppearancePreference::default()
+    });
+    cx.set_global(Appearance {
+        preference,
+        persistence,
+    });
+    cx.set_window_appearance(native_override(preference));
+    apply(resolve_mode(preference, cx.window_appearance()), cx);
+}
+
+/// 窗口可能由托盘重新建立。每个窗口在显示前同步一次，并订阅自身的外观通知。
+pub fn observe_window(window: &Window, cx: &mut App) {
+    sync_system(window, cx);
+    window
+        .observe_window_appearance(|window, cx| sync_system(window, cx))
+        .detach();
+}
+
+fn sync_system(window: &Window, cx: &mut App) {
+    if preference(cx) == AppearancePreference::System {
+        let mode = ThemeMode::from(window.appearance());
+        if mode != Theme::global(cx).mode {
+            apply(mode, cx);
+        }
+    }
+}
+
+pub(super) fn preference(cx: &App) -> AppearancePreference {
+    cx.global::<Appearance>().preference
+}
+
+pub(super) fn set_preference(
+    preference: AppearancePreference,
+    cx: &mut App,
+) -> std::io::Result<()> {
+    let appearance = cx.global_mut::<Appearance>();
+    appearance.preference = preference;
+    let result = appearance.persistence.save_appearance(preference);
+
+    // macOS 用同一外观绘制系统标题栏。清除覆盖后，读取当前系统外观。
+    cx.set_window_appearance(native_override(preference));
+    let mode = resolve_mode(preference, cx.window_appearance());
+    if mode != Theme::global(cx).mode {
+        apply(mode, cx);
+    }
+    result
+}
+
+fn native_override(preference: AppearancePreference) -> Option<WindowAppearance> {
+    match preference {
+        AppearancePreference::System => None,
+        AppearancePreference::Light => Some(WindowAppearance::Light),
+        AppearancePreference::Dark => Some(WindowAppearance::Dark),
+    }
+}
+
+fn resolve_mode(preference: AppearancePreference, system: WindowAppearance) -> ThemeMode {
+    native_override(preference).unwrap_or(system).into()
+}
+
+fn apply(mode: ThemeMode, cx: &mut App) {
+    if mode != Theme::global(cx).mode {
+        Theme::change(mode, None, cx);
+    }
+    let dark = mode.is_dark();
+    let ink = Hsla::from(rgb(if dark { 0xedf0f7 } else { 0x283248 }));
     // Component 是主题来源；update 会同步颜色 token 和 Base 的主题投影。
     Theme::update(cx, |theme| {
         let colors = &mut theme.colors;
-        colors.background = rgb(0xf7f9fc).into();
-        // Base 的 surface 对应 Component 的 popover。
-        colors.popover = rgb(0xfafafa).into();
+        colors.background = rgb(if dark { 0x17181d } else { 0xf7f9fc }).into();
+        colors.popover = rgb(if dark { 0x24262e } else { 0xfafafa }).into();
         colors.foreground = ink;
+        colors.popover_foreground = ink;
         colors.secondary_foreground = ink.alpha(0.8);
-        colors.muted_foreground = ink.alpha(0.6);
-        // 官方边框与填充用同一套灰的透明度：边框 rgba(46,50,56,0.09)（grey-8），
-        // 填充 rgba(28,31,35,0.08)（grey-9，见 cmd-button-group 与排版色）。
-        // 这里沿用墨色基色近似，透明度与官方一致。
-        colors.border = ink.alpha(0.09);
+        colors.muted_foreground = ink.alpha(if dark { 0.65 } else { 0.6 });
+        colors.border = ink.alpha(if dark { 0.14 } else { 0.09 });
         colors.muted = ink.alpha(0.08);
-        colors.accent = ink.alpha(0.08);
+        colors.accent = ink.alpha(if dark { 0.12 } else { 0.08 });
         colors.primary = rgb(0xfc3d49).into();
-        colors.primary_foreground = rgb(0xffffff).into();
+        colors.primary_foreground = rgb(if dark { 0x20141a } else { 0xffffff }).into();
         colors.selection = colors.primary.alpha(0.3);
         colors.progress_bar = colors.primary;
     });
@@ -97,4 +172,28 @@ pub fn init(cx: &mut App) {
         Theme::global(cx).color_tokens(),
         "Component and Base themes must stay synchronized",
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AppearancePreference, ThemeMode, WindowAppearance, resolve_mode};
+
+    #[test]
+    fn system_follows_window_appearance_and_manual_mode_takes_precedence() {
+        use AppearancePreference::{Dark, Light, System};
+
+        assert_eq!(
+            resolve_mode(System, WindowAppearance::Light),
+            ThemeMode::Light
+        );
+        assert_eq!(
+            resolve_mode(System, WindowAppearance::VibrantDark),
+            ThemeMode::Dark,
+        );
+        assert_eq!(
+            resolve_mode(Light, WindowAppearance::Dark),
+            ThemeMode::Light
+        );
+        assert_eq!(resolve_mode(Dark, WindowAppearance::Light), ThemeMode::Dark);
+    }
 }

@@ -67,7 +67,7 @@ pub fn comment_row(
                 .child(
                     div()
                         .mt(px(-3.))
-                        .text_color(link_blue())
+                        .text_color(link_blue(colors.background))
                         .text_size(px(15.))
                         .child(comment.nickname.clone()),
                 )

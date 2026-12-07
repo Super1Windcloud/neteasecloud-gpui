@@ -875,7 +875,7 @@ impl PlaylistPage {
         cx.notify();
     }
 
-    /// 歌单内搜索框：白底胶囊，左边放大镜、右边输入区。
+    /// 歌单内搜索框：左边放大镜、右边输入区。
     ///
     /// `progress` 是 0（收起）到 1（展开）的动画进度，只用来插值宽度。
     /// 占位文字两种状态都显示 —— 收起时也看得见「搜索」，胶囊才像个能被认出来的
@@ -891,6 +891,7 @@ impl PlaylistPage {
         cx: &Context<Self>,
     ) -> AnyElement {
         let view = cx.entity();
+        let background = search_background(colors);
         div()
             .id("playlist-search-box")
             .occlude()
@@ -905,16 +906,14 @@ impl PlaylistPage {
             .items_center()
             .gap(px(6.))
             .px(px(8.))
-            .bg(white())
+            .bg(background)
             .border_1()
             .border_color(border)
             .rounded_full()
             // 收起时宽度仍够放下占位文字，所以这里不淡出；留着它是为了输入了
             // 文字又失焦时（收起态仍显示有内容），长文本在圆角处裁得干净。
             .overflow_hidden()
-            // 边框比宽度先变白：胶囊底色本来就是白的，边框退成背景色，
-            // 视觉上就是这排控件被「托起来」了。
-            .hover(|style| style.border_color(white()))
+            .hover(|style| style.border_color(background))
             // 点胶囊外面失焦。这一条得自己写：GPUI 从不在按下时清焦点，
             // `Window::blur` 只有 a11y 动作才会调，所以不写的话焦点会一直挂着，
             // 点去别的搜索框才「顺便」失焦。`on_mouse_down_out` 走 capture 阶段
@@ -1270,6 +1269,7 @@ impl PlaylistPage {
                 .child(text_with_matches(
                     display.album.clone(),
                     &self.search_keyword,
+                    colors.background,
                 ))
                 .into_any_element(),
             // 裸 SVG，没有圆形底色：已喜欢是实心红心，未喜欢是勾线灰心。
@@ -1355,6 +1355,14 @@ fn icon_action_button(
         )
 }
 
+fn search_background(colors: ColorTokens) -> Hsla {
+    if colors.background.l < 0.5 {
+        colors.surface
+    } else {
+        white()
+    }
+}
+
 impl Render for PlaylistPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.playing_indicator.clear();
@@ -1384,7 +1392,7 @@ impl Render for PlaylistPage {
         // 边框走独立通道、时长更短：先把边界交代清楚，宽度再跟上，读起来是两个动作。
         let border = blend_color(
             colors.border,
-            white(),
+            search_background(colors),
             transition(
                 "playlist-search-border",
                 if expanded { 1. } else { 0. },

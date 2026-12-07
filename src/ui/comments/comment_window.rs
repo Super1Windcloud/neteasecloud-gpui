@@ -66,6 +66,7 @@ pub(in crate::ui) fn open_comment_window(
         ..Default::default()
     };
     match gpui_kit::open_window(options, cx, move |window, cx| {
+        crate::ui::theme::observe_window(window, cx);
         #[cfg(target_os = "macos")]
         crate::ui::components::hide_traffic_lights(window, true);
         window.on_window_should_close(cx, |_, cx| {

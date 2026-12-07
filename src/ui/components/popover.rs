@@ -10,7 +10,7 @@ use std::{rc::Rc, time::Duration};
 use gpui::{
     Anchor, AnyElement, App, BoxShadow, ElementId, InteractiveElement as _, IntoElement,
     MouseButton, MouseDownEvent, ParentElement, Pixels, RenderOnce, StyleRefinement, Styled,
-    Window, div, ease_out_quint, px,
+    Window, black, div, ease_out_quint, px,
 };
 use gpui_kit::base::{Popup, Presence, StyledExt as _, Theme, Transition};
 use smallvec::SmallVec;
@@ -20,7 +20,12 @@ pub(in crate::ui) const SURFACE_RADIUS: Pixels = px(10.);
 
 /// 浮层统一投影。集中在这里，改一次所有浮层一起生效。
 pub(in crate::ui) fn surface_shadow(colors: crate::ui::components::ColorTokens) -> BoxShadow {
-    BoxShadow::new(px(0.), px(2.), colors.foreground.alpha(0.1)).blur_radius(px(6.))
+    let ink = if colors.background.l < 0.5 {
+        black().alpha(0.38)
+    } else {
+        colors.foreground.alpha(0.1)
+    };
+    BoxShadow::new(px(0.), px(2.), ink).blur_radius(px(6.))
 }
 
 /// 锚定浮层统一的进出场时长与浮起距离（官方浮层的轻快手感）。

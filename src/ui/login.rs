@@ -68,6 +68,7 @@ pub(super) fn open(
         ..Default::default()
     };
     match gpui_kit::open_window(options, cx, move |window, cx| {
+        super::theme::observe_window(window, cx);
         cx.new(|cx| LoginWindow::new(account, window, cx))
     }) {
         Ok((handle, _)) => Some(handle),
@@ -434,14 +435,17 @@ impl LoginWindow {
             .justify_center()
             .gap(px(12.))
             .child(
-                // 二维码 SVG 自带透明背景，直接画在窗口底色上，不再垫白底。
                 div()
                     .size(px(200.))
                     .flex()
                     .items_center()
                     .justify_center()
                     .when_some(self.qr.clone(), |area, qr| {
-                        area.child(img(qr).size(px(200.)))
+                        // 二维码的深色模块需要浅色衬底，保留四周的扫码留白。
+                        area.when(colors.background.l < 0.5, |area| {
+                            area.bg(white()).rounded_lg()
+                        })
+                        .child(img(qr).size(px(200.)))
                     })
                     .when(self.qr.is_none(), |area| {
                         area.child(div().text_sm().text_color(colors.muted_foreground).child(

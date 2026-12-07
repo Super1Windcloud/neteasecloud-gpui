@@ -28,7 +28,7 @@ use crate::ui::pages::{
     search::SearchPage,
 };
 use crate::ui::sidebar::{LoginRequested, SidebarChanged, SidebarPage};
-use crate::ui::theme::PRESSED_ICON_ALPHA;
+use crate::ui::theme::{self, AppearancePreference, PRESSED_ICON_ALPHA};
 
 const MIN_SIDEBAR_WIDTH: Pixels = px(204.);
 const MAX_SIDEBAR_WIDTH: Pixels = px(627.);
@@ -44,6 +44,7 @@ pub struct MainContent {
     user_profile: Entity<AccountState>,
     login_window: Option<AnyWindowHandle>,
     profile_menu_open: bool,
+    appearance_menu_open: bool,
     account_id: u64,
     /// 占位页面长期持有；业务页面在下面单独注入依赖。
     pages: HashMap<ContentPage, AnyView>,
@@ -218,6 +219,7 @@ impl MainContent {
             user_profile,
             login_window: None,
             profile_menu_open: false,
+            appearance_menu_open: false,
             account_id: 0,
             pages,
             recommend_page,
@@ -560,6 +562,76 @@ impl MainContent {
         )
     }
 
+    fn appearance_menu(&self, colors: ColorTokens, cx: &Context<Self>) -> impl IntoElement {
+        let current = theme::preference(cx);
+        let was_open = self.appearance_menu_open;
+        let trigger = hover_icon("header-skin-button", "外观", "icons/skin.svg", colors).on_click(
+            cx.listener(move |this, _, _, cx| {
+                this.appearance_menu_open = !was_open;
+                cx.notify();
+            }),
+        );
+        SurfacePopover::new("header-appearance-popover", was_open, trigger)
+            .anchor(Anchor::TopRight)
+            .offset(px(8.))
+            .border_1()
+            .border_color(colors.border)
+            .p_1()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.appearance_menu_open = false;
+                cx.notify();
+            }))
+            .child(
+                div().flex().flex_col().w(px(132.)).children(
+                    [
+                        (
+                            "appearance-system",
+                            "跟随系统",
+                            AppearancePreference::System,
+                        ),
+                        ("appearance-light", "浅色", AppearancePreference::Light),
+                        ("appearance-dark", "深色", AppearancePreference::Dark),
+                    ]
+                    .map(|(id, label, preference)| {
+                        let selected = preference == current;
+                        Button::new(id)
+                            .accessibility_label(if selected {
+                                format!("{label}，当前选项")
+                            } else {
+                                label.to_owned()
+                            })
+                            .h(px(32.))
+                            .w_full()
+                            .px_2()
+                            .rounded_md()
+                            .justify_between()
+                            .text_size(px(13.))
+                            .text_color(colors.foreground)
+                            .when(selected, |button| button.bg(colors.muted))
+                            .hover(|style| style.bg(colors.accent))
+                            .focus_visible(|style| style.bg(colors.accent))
+                            .child(label)
+                            .when(selected, |button| {
+                                button.child(
+                                    svg()
+                                        .path("icons/check.svg")
+                                        .size(px(14.))
+                                        .text_color(colors.primary),
+                                )
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Err(error) = theme::set_preference(preference, cx) {
+                                    log::warn!("保存外观设置失败：{error}");
+                                    Toast::show(cx, "外观已切换，设置保存失败");
+                                }
+                                this.appearance_menu_open = false;
+                                cx.notify();
+                            }))
+                    }),
+                ),
+            )
+    }
+
     /// 页头空白处拖动窗口，交互控件阻止拖动。
     fn page_header(
         &self,
@@ -624,12 +696,7 @@ impl MainContent {
                 "icons/setting.svg",
                 colors,
             ))
-            .child(hover_icon(
-                "header-skin-button",
-                "皮肤",
-                "icons/skin.svg",
-                colors,
-            ))
+            .child(self.appearance_menu(colors, cx))
             .children(mini_and_window_buttons(
                 "header-mini-button",
                 window,

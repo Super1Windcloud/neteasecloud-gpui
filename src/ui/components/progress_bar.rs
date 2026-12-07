@@ -212,11 +212,12 @@ impl Render for ProgressBar {
             dark_colors(theme_colors, background.0[1].into()),
             expand,
         );
-        let track_color = blend_color(
-            rgb(0xe2e3e5).into(),
-            dark_colors(theme_colors, background.0[1].into()).border,
-            expand,
-        );
+        let resting_track = if theme_colors.background.l < 0.5 {
+            theme_colors.foreground.alpha(0.22)
+        } else {
+            rgb(0xe2e3e5).into()
+        };
+        let track_color = blend_color(resting_track, white().alpha(0.08), expand);
         let progress = self.slider.read(cx).percentage().end;
         let playback = self.playback.read(cx);
         let duration = playback.snapshot().duration;
