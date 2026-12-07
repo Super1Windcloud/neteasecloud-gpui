@@ -4,7 +4,7 @@ An independent NetEase Cloud Music desktop client written in Rust. This learning
 
 Development and runtime testing focus on macOS. The release workflow also builds packages for Windows and Linux, where runtime testing is still limited.
 
-![NetEase-Music-GPUI desktop client](docs/images/screenshot.png)
+![NetEase-Music-GPUI home screen in dark mode](docs/images/screenshot-dark.png)
 
 ## Features
 
