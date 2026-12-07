@@ -49,10 +49,10 @@ pub use song_table::{
 pub use spinner::spinner;
 pub use tab_bar::{TabBar, TabChanged, TabItem};
 use text::match_highlight;
-pub(super) use text::{keyword_ranges, match_highlights, text_with_matches};
+pub(super) use text::{collapse_whitespace, keyword_ranges, match_highlights, text_with_matches};
 pub use toast::{Toast, ToastHandle};
 pub(in crate::ui) use vinyl::{RotationClock, Vinyl};
-pub use vinyl_stage::{Tonearm, vinyl_stage};
+pub use vinyl_stage::Tonearm;
 pub use virtual_table::{
     CELL_PADDING, COLUMN_GAP, HEADER_HEIGHT, PAGE_SIDE_PADDING, ROW_HEIGHT, TableColumn,
     virtual_table,
@@ -255,9 +255,10 @@ pub(super) fn artist_label(
         let start = text.len();
         match name.filter(|name| !name.trim().is_empty()) {
             Some(name) => {
-                text.push_str(name);
+                let name = collapse_whitespace(name);
+                text.push_str(&name);
                 // 每段单独算区间再平移到整串：拼接多段时各段偏移不同。
-                hits.extend(match_highlights(name, start, keyword));
+                hits.extend(match_highlights(&name, start, keyword));
             }
             None => {
                 text.push_str("未知歌手");

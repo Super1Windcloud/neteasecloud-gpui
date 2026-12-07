@@ -1,12 +1,33 @@
-use std::ops::Range;
+use std::{borrow::Cow, ops::Range};
 
 use gpui::SharedString;
 
 use crate::ui::theme::link_blue;
 
+/// 将服务端的标题等压成单行，保留全角空格和不换行空格。
+pub(in crate::ui) fn collapse_whitespace(text: &str) -> Cow<'_, str> {
+    const SEPARATORS: [char; 5] = [' ', '\t', '\n', '\r', '\x0c'];
+    if text.starts_with(' ')
+        || text.ends_with(' ')
+        || text.contains("  ")
+        || text.contains(['\t', '\n', '\r', '\x0c'])
+    {
+        let mut normalized = String::with_capacity(text.len());
+        for word in text.split(SEPARATORS).filter(|word| !word.is_empty()) {
+            if !normalized.is_empty() {
+                normalized.push(' ');
+            }
+            normalized.push_str(word);
+        }
+        Cow::Owned(normalized)
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
 /// 过滤与高亮共用大小写不敏感的匹配，返回原文的 UTF-8 字节区间。
 pub(in crate::ui) fn keyword_ranges(text: &str, keyword: &str) -> Vec<Range<usize>> {
-    let keyword = keyword.trim();
+    let keyword = collapse_whitespace(keyword.trim());
     if keyword.is_empty() || text.is_empty() {
         return Vec::new();
     }

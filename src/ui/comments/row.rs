@@ -77,9 +77,6 @@ pub fn comment_row(
                         .text_size(px(15.))
                         .line_height(px(23.))
                         .mb_1()
-                        // 评论正文保留换行（官方客户端也是分段显示），所以用
-                        // pre-wrap 而不是默认的折叠规则。
-                        .whitespace_pre_wrap()
                         // 文本命中区本来就覆盖整个正文块，这里只把指针形状同步成 I-beam，
                         // 否则鼠标停在可选文字上仍是箭头，看不出「能选」。
                         .cursor(CursorStyle::IBeam)
@@ -126,7 +123,17 @@ fn body(comment: &SongComment, selection: CommentSelection) -> SelectableText {
     let id = ("comment-content", comment.id);
     // 表情在文本层就换成 Unicode 字符：选中、复制、换行都由文字系统统一处理，
     // 不需要在文本流里插图片。handle 里的文本必须与这里一致，否则选区偏移会错位。
-    let text = crate::ui::emoji::expand(&comment.content).into_owned();
+    let text = comment_text(&comment.content);
     let (handle, order) = selection;
     SelectableText::new(id, handle, text, order)
+}
+
+/// 选区和渲染共用同一份文本。统一换行后，Kit 的布局和复制使用相同的字节索引。
+pub(super) fn comment_text(content: &str) -> String {
+    let text = crate::ui::emoji::expand(content);
+    if text.contains(['\r', '\x0c']) {
+        text.replace("\r\n", "\n").replace(['\r', '\x0c'], "\n")
+    } else {
+        text.into_owned()
+    }
 }

@@ -12,9 +12,11 @@ use crate::playback::{PlaybackController, PlaybackEvent};
 use crate::state::library::MusicLibrary;
 use crate::ui::assets::track_cover_url;
 use crate::ui::comments::{CommentResource, CommentsView, ListMode, open_comment_window};
-use crate::ui::components::{PLAYER_BAR_HEIGHT, Tonearm, Vinyl, format_duration, window_drag_area};
+use crate::ui::components::{
+    PLAYER_BAR_HEIGHT, Tonearm, Vinyl, collapse_whitespace, format_duration, window_drag_area,
+};
 use crate::ui::cover_color::{
-    Backdrop, CoverColor, CoverGradient, dark_colors, dark_gradient, gradient_layer,
+    Backdrop, CoverColor, CoverGradient, blend_color, dark_colors, dark_gradient, gradient_layer,
 };
 use crate::ui::shell::{HEADER_HEIGHT, HEADER_TOP_INSET, hover_icon, mini_and_window_buttons};
 use lyrics::LyricsView;
@@ -278,23 +280,24 @@ impl NowPlayingPage {
         let side = (content_width * 0.4).min(VINYL_MAX_SIDE).floor().max(1.);
         let title = song
             .as_ref()
-            .map(|song| song.name.clone())
+            .map(|song| collapse_whitespace(&song.name).into_owned())
             .unwrap_or_else(|| "暂无正在播放的歌曲".into());
         let artists = song
             .as_ref()
             .map(|song| {
                 song.ar
                     .iter()
-                    .filter_map(|artist| artist.name.as_deref())
+                    .filter_map(|artist| artist.name.as_deref().map(collapse_whitespace))
                     .collect::<Vec<_>>()
                     .join(" / ")
             })
             .unwrap_or_default();
-        let album = song
-            .as_ref()
-            .and_then(|song| song.al.name.as_deref())
-            .unwrap_or("未知专辑")
-            .to_owned();
+        let album = collapse_whitespace(
+            song.as_ref()
+                .and_then(|song| song.al.name.as_deref())
+                .unwrap_or("未知专辑"),
+        )
+        .into_owned();
         let source = source_name(&self.library, &self.playback, cx);
         let duration = song
             .as_ref()
@@ -777,10 +780,22 @@ impl Render for NowPlayingPage {
                                             .child(comments),
                                     ),
                             )
-                            // 悬浮按钮跟着评论区一起升上来。只在淡入真正开始之后才挂上去，
-                            // 免得白付一次背景模糊；模糊半径跟着进度长，也就跟着一起淡了
-                            // ——`paint_backdrop_blur` 不吃元素透明度，半径得自己缩。
+                            // 以封面主题色作底，提高悬浮按钮在评论文字上方的对比度。
                             .when(publish > 0., |content| {
+                                let base = frame.colors.background;
+                                let glass = move |top, bottom| {
+                                    linear_gradient(
+                                        180.,
+                                        linear_color_stop(
+                                            blend_color(base, white(), top).alpha(0.94),
+                                            0.,
+                                        ),
+                                        linear_color_stop(
+                                            blend_color(base, white(), bottom).alpha(0.94),
+                                            1.,
+                                        ),
+                                    )
+                                };
                                 content.child(
                                     div()
                                         .absolute()
@@ -789,87 +804,44 @@ impl Render for NowPlayingPage {
                                         .ml(px(-76.))
                                         .opacity(publish)
                                         .child(
-                                            div()
-                                                .relative()
+                                            Button::new("publish-song-comment")
                                                 .w(px(152.))
                                                 .h(px(40.))
+                                                .rounded_full()
+                                                .bg(glass(0.28, 0.14))
+                                                .hover(move |style| style.bg(glass(0.18, 0.09)))
+                                                .border_1()
+                                                .border_color(white().alpha(0.10))
+                                                .text_color(white())
+                                                // 挡住下方评论列表的鼠标事件（点击/悬停），
+                                                // 但放行滚轮，列表仍能继续滚。
+                                                .block_mouse_except_scroll()
+                                                .on_click({
+                                                    let comments = self.comments.clone();
+                                                    move |_, window, cx| {
+                                                        // 这一屏没有编辑框，弹一个
+                                                        // 小窗出来写评论。
+                                                        open_comment_window(
+                                                            window,
+                                                            comments.clone(),
+                                                            cx,
+                                                        );
+                                                    }
+                                                })
                                                 .child(
-                                                    canvas(
-                                                        |_, _, _| (),
-                                                        move |bounds, _, window, _| {
-                                                            window.paint_backdrop_blur(
-                                                                bounds,
-                                                                px(12. * publish),
-                                                                px(20.).into(),
-                                                            );
-                                                        },
-                                                    )
-                                                    .absolute()
-                                                    .inset_0(),
-                                                )
-                                                .child(
-                                                    Button::new("publish-song-comment")
-                                                        .w(px(152.))
-                                                        .h(px(40.))
-                                                        .rounded_full()
-                                                        .bg(linear_gradient(
-                                                            180.,
-                                                            linear_color_stop(
-                                                                white().alpha(0.28),
-                                                                0.,
-                                                            ),
-                                                            linear_color_stop(
-                                                                white().alpha(0.14),
-                                                                1.,
-                                                            ),
-                                                        ))
-                                                        // 悬停时整体降亮：用更暗的渐变替换，质感仍是实心玻璃。
-                                                        .hover(|style| {
-                                                            style.bg(linear_gradient(
-                                                                180.,
-                                                                linear_color_stop(
-                                                                    white().alpha(0.18),
-                                                                    0.,
-                                                                ),
-                                                                linear_color_stop(
-                                                                    white().alpha(0.09),
-                                                                    1.,
-                                                                ),
-                                                            ))
-                                                        })
-                                                        .border_1()
-                                                        .border_color(white().alpha(0.10))
-                                                        .text_color(white())
-                                                        // 挡住下方评论列表的鼠标事件（点击/悬停），
-                                                        // 但放行滚轮，列表仍能继续滚。
-                                                        .block_mouse_except_scroll()
-                                                        .on_click({
-                                                            let comments = self.comments.clone();
-                                                            move |_, window, cx| {
-                                                                // 这一屏没有编辑框，弹一个
-                                                                // 小窗出来写评论。
-                                                                open_comment_window(
-                                                                    window,
-                                                                    comments.clone(),
-                                                                    cx,
-                                                                );
-                                                            }
-                                                        })
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .gap_2()
                                                         .child(
-                                                            div()
-                                                                .flex()
-                                                                .items_center()
-                                                                .justify_center()
-                                                                .gap_2()
-                                                                .child(
-                                                                    svg()
-                                                                        .path("icons/edit.svg")
-                                                                        .size(px(22.))
-                                                                        .flex_none()
-                                                                        .text_color(white()),
-                                                                )
-                                                                .child("发布评论"),
-                                                        ),
+                                                            svg()
+                                                                .path("icons/edit.svg")
+                                                                .size(px(22.))
+                                                                .flex_none()
+                                                                .text_color(white()),
+                                                        )
+                                                        .child("发布评论"),
                                                 ),
                                         ),
                                 )
@@ -897,7 +869,7 @@ fn source_name(
         .playlists()
         .iter()
         .find(|playlist| playlist.id == id)
-        .map(|playlist| playlist.name.clone())
+        .map(|playlist| collapse_whitespace(&playlist.name).into_owned())
 }
 
 fn build_song_page(frame: &FrameData, song_info: AnyElement, vinyl: Option<Div>) -> AnyElement {

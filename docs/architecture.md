@@ -88,4 +88,6 @@ UI、动画和鼠标交互手动运行验收。普通测试不启动窗口、不
 回归保留接口解析、请求取消与过期结果、分页合并、播放队列、音频、缓存和持久化，不为每种展示行为写测试。
 真实接口测试默认忽略，凭据优先使用 `COOKIE`，否则读取已保存的登录会话；只运行所需的命名测试，发布评论测试会产生真实写入。
 
-此分支使用 GPUI Fast 0.1.15 与 gpui-kit 0.9.1（启用 `gpui-fast` feature），reqwest 适配器使用共享 HTTP 接口的 gpui-pre-reqwest-client 0.3.12；CPAL 0.17.3、Symphonia 0.5.5、音频 reqwest 0.12。以 Cargo.lock 和本地解析源码为准，不能只改锁文件来替换不同版本的客户端类型。补丁与打包见 [vendor/README.md](../vendor/README.md) 和 [README.md](../README.md)。
+应用通过 gpui-kit 0.9.1 使用 GPUI Fast 0.1.15 后端。图片请求使用共享 HTTP 接口的 gpui-pre-reqwest-client 0.3.12。音频使用 CPAL 0.17.3、Symphonia 0.5.5 和 reqwest 0.12。`ncm-api-rs` 通过 Cargo 固定到包含验证码登录修复的 fork 提交。
+
+唱片、封面和唱臂复用 Kit 加载的原图，按显示尺寸和角度生成位图帧。封面使用圆形裁剪，角度变化时释放上一帧的纹理条目。推荐页将日历数字转成 SVG 路径，Kit 用路径绘制镂空遮罩。评论正文先统一换行，再把同一份文本交给 Kit 排版和选区。歌曲列表等单行标签在计算高亮范围前折叠空白。评论悬浮按钮以封面主题色绘制渐变。

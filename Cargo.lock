@@ -2470,6 +2470,8 @@ dependencies = [
 [[package]]
 name = "gpui-fast"
 version = "0.1.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a069272b90d908d15152711b38153edabcf67a5dcc490123197af7fd9ad78d9d"
 dependencies = [
  "accesskit",
  "anyhow",
@@ -2534,6 +2536,8 @@ dependencies = [
 [[package]]
 name = "gpui-fast-apple"
 version = "0.1.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "94395e1c8cc1e0795d3bac933d8701582eb3e6b274db09919dca24eab379d801"
 dependencies = [
  "anyhow",
  "async-task",
@@ -2716,6 +2720,8 @@ dependencies = [
 [[package]]
 name = "gpui-fast-wgpu"
 version = "0.1.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9c02b5c6805781c8978d568df0bd62845a728bc9ac176ec8c4337b65a5daf41f"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -2741,6 +2747,8 @@ dependencies = [
 [[package]]
 name = "gpui-fast-windows"
 version = "0.1.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e07b0bad5ff42b905882f91797540299a6747a1a34d07696083e3be3bb580c67"
 dependencies = [
  "accesskit",
  "accesskit_windows",
@@ -4632,6 +4640,7 @@ dependencies = [
 [[package]]
 name = "ncm-api-rs"
 version = "0.1.0"
+source = "git+https://github.com/AMagicPear/ncm-api-rs.git?rev=9f107048bfe4c33f2a3f90a70dc4418191d4f2b1#9f107048bfe4c33f2a3f90a70dc4418191d4f2b1"
 dependencies = [
  "aes",
  "base64 0.23.1",
@@ -4690,10 +4699,10 @@ dependencies = [
  "cpal",
  "embed-resource",
  "futures",
- "gpui-fast",
  "gpui-kit",
  "gpui-pre-reqwest",
  "gpui-pre-reqwest-client",
+ "image",
  "log",
  "ncm-api-rs",
  "objc2 0.6.4",
@@ -4703,6 +4712,7 @@ dependencies = [
  "rand 0.9.5",
  "raw-window-handle",
  "reqwest",
+ "resvg 0.46.0",
  "serde",
  "serde_json",
  "sha2 0.10.9",

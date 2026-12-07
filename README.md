@@ -20,17 +20,15 @@
 
 ## 运行
 
-需要较新的 Rust stable 工具链、Python 3.9+、Git 和网络连接。macOS 编译环境还需要 Xcode Command Line Tools。
+需要较新的 Rust stable 工具链和网络连接。macOS 编译环境还需要 Xcode Command Line Tools，打包需要 Python 3.9+。
 
 在项目根目录运行：
 
 ```bash
-python3 scripts/prepare_gpui.py
 cargo run --locked
 ```
 
-准备脚本下载固定版本的 GPUI Fast 并应用本地补丁（图片 GPU 旋转、背景模糊、SVG 应用字体、文本空白处理）；首次构建和补丁更新后运行即可。
-仓库只保存补丁，生成的依赖源码不进入 Git。详情见 [GPUI 补丁说明](vendor/README.md)。
+Cargo 会下载锁定的 crates.io 依赖和 `ncm-api-rs` Git 提交。
 
 启动后使用网易云音乐 App 扫码登录。登录会话保存在本地，请勿分享或提交 `session.cookie`。
 
@@ -48,7 +46,7 @@ macOS 生成 `.app`，Windows 生成 ZIP，Linux 生成 `tar.gz`。请分发完�
 
 | 依赖 | 用途 |
 | --- | --- |
-| gpui-fast 0.1.15 / gpui-kit 0.9.1 | 原生窗口、布局、组件与 Entity 状态管理 |
+| gpui-kit 0.9.1（GPUI Fast 0.1.15 后端） | 原生窗口、布局、组件与 Entity 状态管理 |
 | ncm-api-rs | 网易云账号、歌单、歌曲详情和播放地址接口 |
 | Tokio / reqwest | 异步网络请求与音频下载 |
 | CPAL | 音频设备与直接 PCM 输出 |
@@ -66,7 +64,6 @@ macOS 生成 `.app`，Windows 生成 ZIP，Linux 生成 `tar.gz`。请分发完�
 ## 开发验证
 
 ```bash
-python3 scripts/prepare_gpui.py
 cargo fmt --check
 cargo check --locked --all-targets
 cargo clippy --locked --all-targets -- -D warnings

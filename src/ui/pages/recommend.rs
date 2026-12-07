@@ -1,4 +1,4 @@
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::{cell::Cell, rc::Rc, sync::OnceLock, time::Duration};
 
 use gpui::prelude::{FluentBuilder, StatefulInteractiveElement};
 use gpui::*;
@@ -11,7 +11,7 @@ use crate::state::daily::DailySongsStore;
 use crate::state::library::MusicLibrary;
 use crate::state::recommend::{QuickEntry, QuickEntryKind, RecommendStore};
 use crate::ui::assets::{track_cover_image, track_cover_url};
-use crate::ui::components::{centered_empty, play_count_label, spinner};
+use crate::ui::components::{centered_empty, collapse_whitespace, play_count_label, spinner};
 use crate::ui::cover_color::{CoverColor, dark_gradient};
 use crate::ui::events::{Navigate, NavigationBus};
 use crate::ui::theme::{DOLPHIN_FAMILY, PRESSED_ICON_ALPHA};
@@ -528,7 +528,7 @@ fn quick_entry(
                                         .font_weight(FontWeight::BOLD)
                                         .text_color(white())
                                         .truncate()
-                                        .child(entry.title.clone()),
+                                        .child(collapse_whitespace(&entry.title).into_owned()),
                                 ),
                         ),
                 )
@@ -547,7 +547,7 @@ fn quick_entry(
                                 .line_height(px(16.))
                                 .line_clamp(2)
                                 .text_color(white())
-                                .child(entry.caption.clone()),
+                                .child(collapse_whitespace(&entry.caption).into_owned()),
                         ),
                 ),
         );
@@ -582,7 +582,7 @@ const CALENDAR_DIGIT_CENTER_Y: f32 = 14.2;
 const CALENDAR_DIGIT_SIZE_ONE: f32 = 11.5;
 const CALENDAR_DIGIT_SIZE_TWO: f32 = 9.5;
 
-fn date_badge(day: u8) -> AnyElement {
+fn date_badge_svg(day: u8) -> String {
     let size = if day < 10 {
         CALENDAR_DIGIT_SIZE_ONE
     } else {
@@ -595,6 +595,26 @@ fn date_badge(day: u8) -> AnyElement {
         r##"<text x="11" y="{baseline:.3}" font-family="Dolphin" font-size="{size}" font-weight="bold" text-anchor="middle" fill="#000">{day}</text>"##
     );
     let source = CALENDAR_BADGE_SVG.replace(CALENDAR_DATE_SLOT, &digits);
+    let mut options = resvg::usvg::Options::default();
+    options
+        .fontdb_mut()
+        .load_font_data(include_bytes!("../../../assets/font/dolphin_bold.ttf").to_vec());
+    resvg::usvg::Tree::from_str(&source, &options)
+        .map(|tree| tree.to_string(&resvg::usvg::WriteOptions::default()))
+        .unwrap_or_else(|error| {
+            log::warn!("无法生成日历日期遮罩：{error}");
+            CALENDAR_BADGE_SVG.to_owned()
+        })
+}
+
+fn date_badge(day: u8) -> AnyElement {
+    // 将日期文字转成路径，Kit 渲染遮罩时只依赖 SVG 图形。
+    static BADGES: [OnceLock<String>; 32] = [const { OnceLock::new() }; 32];
+    let source = BADGES
+        .get(usize::from(day))
+        .map_or(CALENDAR_BADGE_SVG, |badge| {
+            badge.get_or_init(|| date_badge_svg(day))
+        });
     svg()
         .data(source.as_bytes())
         .size(px(ENTRY_BADGE_SIZE))
@@ -817,7 +837,7 @@ fn recommended_card(
                 .line_height(px(18.))
                 .line_clamp(2)
                 .text_color(colors.secondary_foreground)
-                .child(playlist.name.clone()),
+                .child(collapse_whitespace(&playlist.name).into_owned()),
         )
         .on_click(cx.listener(move |_, _, _, cx| {
             NavigationBus::emit(

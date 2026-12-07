@@ -1,4 +1,4 @@
-use super::components::window_drag_area;
+use super::components::{collapse_whitespace, window_drag_area};
 use gpui::prelude::{FluentBuilder, StatefulInteractiveElement};
 use gpui::*;
 use gpui_kit::base::{Button, ColorTokens, Theme};
@@ -307,7 +307,7 @@ fn playlist_nav_item(
                 } else {
                     colors.secondary_foreground
                 })
-                .child(playlist.name.clone()),
+                .child(collapse_whitespace(&playlist.name).into_owned()),
         )
 }
 

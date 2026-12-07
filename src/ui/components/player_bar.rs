@@ -407,7 +407,7 @@ impl Render for PlayerBar {
                 .as_ref()
                 .map(|song| {
                     (
-                        song.name.clone(),
+                        super::collapse_whitespace(&song.name).into_owned(),
                         artist_label(song, "", colors),
                         Some(song.id),
                         playback.is_play_requested(),

@@ -1,14 +1,17 @@
+mod rotation;
+
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     rc::Rc,
     time::{Duration, Instant},
 };
 
 use gpui::{prelude::FluentBuilder, *};
 
-use super::vinyl_stage;
+use super::vinyl_stage::{TONEARM_SCALE, vinyl_stage};
 use crate::playback::{PlaybackController, PlaybackEvent};
-use crate::ui::assets::{track_cover_image, track_cover_url};
+use crate::ui::assets::{load_track_cover, track_cover_url};
+use rotation::RotatedImage;
 
 const LARGE_COVER_RATIO: f32 = 0.63;
 
@@ -28,12 +31,12 @@ impl RotationClock {
         }
     }
 
-    fn angle(self, now: Instant) -> f32 {
+    fn angle_degrees(self, now: Instant) -> f32 {
         let elapsed = self.elapsed
             + self
                 .started
                 .map_or(Duration::ZERO, |started| now.duration_since(started));
-        (elapsed.as_secs_f64() % 40.) as f32 / 40. * std::f32::consts::TAU
+        (elapsed.as_secs_f64() % 40.) as f32 * 9.
     }
 }
 
@@ -42,10 +45,17 @@ pub(in crate::ui) struct Vinyl {
     clock: Rc<Cell<RotationClock>>,
     disc_path: &'static str,
     cover_url: Option<String>,
-    cover: Option<SharedString>,
     playing: bool,
     placement: Rc<Cell<Option<Placement>>>,
+    images: Rc<RefCell<VinylImages>>,
     _playback_subscription: Subscription,
+}
+
+#[derive(Default)]
+struct VinylImages {
+    disc: RotatedImage,
+    cover: RotatedImage,
+    arm: RotatedImage,
 }
 
 #[derive(Clone, Copy)]
@@ -74,9 +84,9 @@ impl Vinyl {
             clock,
             disc_path,
             cover_url: None,
-            cover: None,
             playing: false,
             placement: Rc::default(),
+            images: Rc::default(),
             _playback_subscription: subscription,
         };
         this.sync(playback.read(cx));
@@ -128,10 +138,7 @@ impl Vinyl {
             )
         });
         let cover_changed = self.cover_url != cover_url;
-        if cover_changed {
-            self.cover_url = cover_url.clone();
-            self.cover = cover_url.map(Into::into);
-        }
+        self.cover_url = cover_url;
         playing_changed || cover_changed
     }
     /// 直接挂到窗口根部，避免独立 Entity 的绘制缓存复用旧的占位坐标。
@@ -144,7 +151,8 @@ impl Vinyl {
         } else {
             2. / 3.
         };
-        let cover = self.cover.clone();
+        let cover_url = self.cover_url.clone();
+        let images = self.images.clone();
         let playing = self.playing;
         canvas(
             move |_, window, cx| {
@@ -153,30 +161,46 @@ impl Vinyl {
                     return None;
                 }
                 let side = placement.bounds.size.width;
-                let angle = clock.get().angle(Instant::now());
+                let degrees = clock.get().angle_degrees(Instant::now());
+                let mut images = images.borrow_mut();
+                let disc = window
+                    .use_asset::<ImgResourceLoader>(&Resource::Embedded(disc_path.into()), cx)
+                    .and_then(|result| result.ok());
+                let disc_frame = images.disc.update(disc, side, degrees, window);
+                let cover = cover_url
+                    .as_deref()
+                    .and_then(|url| load_track_cover(url, window, cx))
+                    .and_then(|result| result.ok());
+                let cover_frame = images
+                    .cover
+                    .update(cover, side * cover_ratio, degrees, window);
                 let disc = div()
                     .size(side)
                     .relative()
-                    .child(
-                        img(disc_path)
-                            .size_full()
-                            .with_transformation(Transformation::rotate(radians(angle))),
-                    )
-                    .when_some(cover.clone(), |disc, cover| {
+                    .children(disc_frame.map(|image| img(image).size_full()))
+                    .when_some(cover_frame, |disc, cover| {
                         disc.child(
-                            img(track_cover_image(cover))
+                            img(cover)
                                 .absolute()
                                 .left(relative((1. - cover_ratio) / 2.))
                                 .top(relative((1. - cover_ratio) / 2.))
                                 .size(relative(cover_ratio))
-                                .rounded_full()
-                                .object_fit(ObjectFit::Cover)
-                                .with_transformation(Transformation::rotate(radians(angle))),
+                                .rounded_full(),
                         )
                     });
                 let content = match placement.arm_angle {
                     Some(arm_angle) => {
-                        vinyl_stage(f32::from(side), Some(disc), arm_angle).into_any_element()
+                        let arm = window
+                            .use_asset::<ImgResourceLoader>(
+                                &Resource::Embedded("images/vinylHandle.svg".into()),
+                                cx,
+                            )
+                            .and_then(|result| result.ok());
+                        let arm_frame =
+                            images
+                                .arm
+                                .update(arm, side * TONEARM_SCALE, arm_angle, window);
+                        vinyl_stage(side, disc, arm_frame.map(img)).into_any_element()
                     }
                     None => disc.into_any_element(),
                 };

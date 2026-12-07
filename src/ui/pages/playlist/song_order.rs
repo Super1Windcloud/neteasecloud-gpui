@@ -1,6 +1,7 @@
 //! 歌单内的本地搜索匹配与排序。
 
 use crate::models::Song;
+use crate::ui::components::collapse_whitespace;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum SongSort {
@@ -60,7 +61,7 @@ pub(super) fn sort_label(
 pub(super) fn song_matches(song: &Song, keyword: &str) -> bool {
     let hit = |text: &str| {
         !keyword.is_empty()
-            && text
+            && collapse_whitespace(text)
                 .chars()
                 .flat_map(char::to_lowercase)
                 .collect::<String>()
@@ -108,7 +109,7 @@ pub(super) fn sort_indices(
 
 #[cfg(test)]
 mod tests {
-    use super::{Song, SongSort, next_sort, song_matches, sort_indices};
+    use super::{Song, SongSort, collapse_whitespace, next_sort, song_matches, sort_indices};
 
     /// 全部下标，等价于「没有关键词」时的显示顺序。
     fn song_order(songs: &[Song], column: SongSort, descending: bool) -> Vec<usize> {
@@ -204,12 +205,23 @@ mod tests {
     #[test]
     fn filtering_matches_highlight_unicode_rules() {
         use crate::ui::components::keyword_ranges;
-        for text in ["İstanbul", "ΟΣ", "稻香", "Love LOVE", ""] {
+        for text in ["İstanbul", "ΟΣ", "稻香", "Love LOVE", "a\r\n  b\u{a0}c", ""] {
             let track = song(text, "", None);
-            for keyword in ["i", "σ", "ς", "稻", "LOVE", "不存在", ""] {
+            for keyword in [
+                "i",
+                "σ",
+                "ς",
+                "稻",
+                "LOVE",
+                "a b",
+                "b c",
+                "b\u{a0}c",
+                "不存在",
+                "",
+            ] {
                 assert_eq!(
                     song_matches(&track, &keyword.to_lowercase()),
-                    !keyword_ranges(text, keyword).is_empty(),
+                    !keyword_ranges(&collapse_whitespace(text), keyword).is_empty(),
                     "text={text:?}, keyword={keyword:?}"
                 );
             }

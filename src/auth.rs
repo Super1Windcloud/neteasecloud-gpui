@@ -65,12 +65,7 @@ pub async fn send_captcha(client: &ApiClient, phone: &str) -> Result<(), String>
 
 /// 手机号登录（验证码或密码），成功返回登录 Cookie。
 ///
-/// 不用 SDK 的 `login_cellphone`：它在验证码模式下仍会发送 `password`
-/// 字段（填验证码明文），服务器就会按密码登录分支校验，返回“账号或密码错误”。
-/// 这里对齐官方 Web 端参数：验证码模式只发 captcha，不发 password。
-/// 手机号登录（验证码或密码），成功返回登录 Cookie。
-/// 验证码登录依赖 vendored SDK 修复的参数互斥（见 vendor/ncm-api-rs
-/// `login_cellphone`，upstream issue #5）。
+/// SDK fork 的 `login_cellphone` 在验证码模式只发送 `captcha`，密码模式发送 `password`。
 pub async fn phone_login(
     client: &ApiClient,
     phone: &str,

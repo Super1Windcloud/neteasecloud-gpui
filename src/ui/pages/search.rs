@@ -12,9 +12,9 @@ use crate::ui::assets::{track_cover_image, track_cover_url};
 use crate::ui::components::{
     ACTION_BUTTON_HEIGHT, CELL_PADDING, DURATION_COLUMN_WIDTH, KeepRowHover, LIKE_COLUMN_WIDTH,
     PAGE_SIDE_PADDING, PlayingIndicator, ROW_HEIGHT, SECONDARY_FONT_WEIGHT, SongDisplay, TabBar,
-    TabChanged, TabItem, TableColumn, artist_label, centered_empty, hovered_row_after,
-    index_column_width, like_icon_path, play_all_button, play_count_label, quality_badge_path,
-    row_hover_icon, spinner, title_with_subtitle, virtual_table,
+    TabChanged, TabItem, TableColumn, artist_label, centered_empty, collapse_whitespace,
+    hovered_row_after, index_column_width, like_icon_path, play_all_button, play_count_label,
+    quality_badge_path, row_hover_icon, spinner, title_with_subtitle, virtual_table,
 };
 use crate::ui::events::{Navigate, NavigationBus};
 use crate::ui::theme::{DOLPHIN_FAMILY, IconSize};
@@ -474,7 +474,7 @@ impl SearchPage {
             div()
                 .truncate()
                 .text_color(colors.secondary_foreground)
-                .child(playlist.creator.nickname.clone())
+                .child(collapse_whitespace(&playlist.creator.nickname).into_owned())
                 .into_any_element(),
             // 表头和单元格都左对齐（列定义没加 align_right），数字贴着列左缘，
             // 和「歌曲数」一列同行对齐更整齐。
@@ -532,7 +532,7 @@ impl SearchPage {
                     .truncate()
                     .text_size(px(14.))
                     .text_color(colors.foreground)
-                    .child(playlist.name.clone()),
+                    .child(collapse_whitespace(&playlist.name).into_owned()),
             )
             .into_any_element()
     }

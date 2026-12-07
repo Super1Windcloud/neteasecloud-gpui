@@ -12,7 +12,7 @@ use crate::ui::cover_color::{Backdrop, dark_colors, dark_gradient};
 use crate::ui::events::{CommentCountChanged, CommentPublished};
 use crate::ui::theme::DOLPHIN_FAMILY;
 
-use super::comment_row;
+use super::{comment_row, row::comment_text};
 
 /// 留白参与列表测量，确保滚动条范围包含底部间距。
 const FOOTER_SPACING: Pixels = px(100.);
@@ -285,12 +285,7 @@ impl Render for CommentsView {
             .comments()
             .iter()
             .filter(|comment| !self.selection.contains_key(&comment.id))
-            .map(|comment| {
-                (
-                    comment.id,
-                    crate::ui::emoji::expand(&comment.content).into_owned(),
-                )
-            })
+            .map(|comment| (comment.id, comment_text(&comment.content)))
             .collect();
         for (id, text) in missing {
             // 与 `comment_row::body` 渲染的文本保持一致：handle 存的是展开后的

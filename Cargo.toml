@@ -4,7 +4,6 @@ version = "0.1.1"
 edition = "2024"
 
 [dependencies]
-gpui = { package = "gpui-fast", version = "=0.1.15" }
 reqwest-client = { package = "gpui-pre-reqwest-client", version = "=0.3.12" }
 # 图片适配器使用的 reqwest 分支；显式构造客户端以关闭自动代理发现。
 gpui-reqwest = { package = "gpui-pre-reqwest", version = "=0.12.15", default-features = false, features = ["rustls-tls-native-roots", "http2"] }
@@ -12,10 +11,8 @@ gpui-kit = { version = "=0.9.1", default-features = false, features = [
     "component",
     "gpui-fast",
 ] }
-# 本地 vendor：fork 仓库 https://github.com/AMagicPear/ncm-api-rs（git submodule）。
-# 分支 fix/captcha-login-and-deps：修了验证码登录 password 字段的 bug（upstream issue #5）
-# 并把 rand/base64/md-5 升级到与主项目一致的版本去重。上游合并后可切回官方仓库。
-ncm-api-rs = { path = "vendor/ncm-api-rs" }
+# 固定 fork 提交，保留验证码登录修复及现有 API 契约。
+ncm-api-rs = { git = "https://github.com/AMagicPear/ncm-api-rs.git", rev = "9f107048bfe4c33f2a3f90a70dc4418191d4f2b1" }
 tokio = { version = "1", features = ["full"] }
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }
@@ -33,10 +30,11 @@ tracing-subscriber = "0.3"
 rand = "0.9"
 sha2 = "0.10"
 # 解析网页「点击打开客户端」按钮的 orpheus:// 唤起链接（base64 载荷）。
-# ncm-api-rs 已带入同一版本，不新增下载。
 base64 = "0.22"
 tempfile = "3"
 smallvec = "1"
+image = { version = "0.25", default-features = false }
+resvg = { version = "0.46", default-features = false, features = ["text"] }
 # 二维码编码；SVG 直接交给 GPUI 渲染，不需要图像编码依赖。
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 
@@ -70,13 +68,8 @@ gpui-fast-platform = { opt-level = 3 }
 rustybuzz = { opt-level = 3 }
 taffy = { opt-level = 3 }
 ttf-parser = { opt-level = 3 }
+tiny-skia = { opt-level = 3 }
 
 [profile.release]
 lto = "thin"
 codegen-units = 1
-
-[patch.crates-io]
-gpui-fast = { path = "vendor/gpui-fast" }
-gpui-fast-apple = { path = "vendor/gpui-fast-apple" }
-gpui-fast-windows = { path = "vendor/gpui-fast-windows" }
-gpui-fast-wgpu = { path = "vendor/gpui-fast-wgpu" }

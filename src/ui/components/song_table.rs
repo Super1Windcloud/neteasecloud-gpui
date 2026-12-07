@@ -5,7 +5,7 @@ use gpui::*;
 use gpui_kit::base::{Button, ColorTokens};
 
 use super::virtual_table::ROW_TEXT_SIZE;
-use super::{empty_state, format_duration};
+use super::{collapse_whitespace, empty_state, format_duration};
 use crate::models::Song;
 use crate::ui::assets::track_cover_url;
 use crate::ui::theme::{PRESSED_ICON_ALPHA, PRESSED_OPACITY};
@@ -51,24 +51,25 @@ pub struct SongDisplay {
 
 impl SongDisplay {
     pub fn new(song: &Song) -> Self {
-        let mut title = song.name.clone();
+        let mut title = collapse_whitespace(&song.name).into_owned();
         let start = title.len();
         if let Some(subtitle) = song.tns.first().or_else(|| song.alia.first()) {
-            title.push_str(&format!("（{subtitle}）"));
+            title.push_str(&format!("（{}）", collapse_whitespace(subtitle)));
         }
         let end = title.len();
         Self {
             cover: Some(track_cover_url(song.al.pic_url.as_deref(), 72).into()),
             title: title.into(),
             subtitle: start..end,
-            album: song
-                .al
-                .name
-                .as_deref()
-                .filter(|name| !name.trim().is_empty())
-                .unwrap_or("未知专辑")
-                .to_owned()
-                .into(),
+            album: collapse_whitespace(
+                song.al
+                    .name
+                    .as_deref()
+                    .filter(|name| !name.trim().is_empty())
+                    .unwrap_or("未知专辑"),
+            )
+            .into_owned()
+            .into(),
             duration: format_duration(song.duration()).into(),
         }
     }

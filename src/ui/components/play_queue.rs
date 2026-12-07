@@ -13,8 +13,8 @@ use gpui_kit::base::{ColorTokens, IndexPath, InteractiveElementExt as _, Selecta
 use gpui_kit::component::list::{List, ListDelegate, ListState};
 
 use super::{
-    SURFACE_RADIUS, artist_label, format_duration, like_icon_path, quality_badge_path,
-    side_panel::panel_height,
+    SURFACE_RADIUS, artist_label, collapse_whitespace, format_duration, like_icon_path,
+    quality_badge_path, side_panel::panel_height,
 };
 use crate::models::Song;
 use crate::playback::{PlaybackController, PlaybackEvent};
@@ -495,7 +495,7 @@ fn row_content(
                 } else {
                     colors.foreground
                 })
-                .child(song.name.clone()),
+                .child(collapse_whitespace(&song.name).into_owned()),
         )
         .child(
             div()

@@ -7,7 +7,7 @@ use gpui::*;
 use gpui_kit::base::{MotionStatus, Transition, transition_with_status};
 
 /// 唱臂素材按 340 基准绘制：画布 348，抬起前偏移 80。全部按唱片直径等比换算。
-const TONEARM_SCALE: f32 = 348. / 340.;
+pub(super) const TONEARM_SCALE: f32 = 348. / 340.;
 const TONEARM_LIFT: f32 = 80. / 340.;
 
 /// 唱臂起落状态机。
@@ -61,11 +61,10 @@ impl Tonearm {
 
 /// 唱片 + 唱臂的正方形舞台，`side` 为整个舞台的边长。
 /// 唱臂位置写成容器边长的百分比，不再先算 scale/arm_side 再乘像素。
-pub fn vinyl_stage(side: f32, disc: Option<Div>, arm_angle: f32) -> impl IntoElement {
-    let angle = arm_angle.to_radians();
+pub(super) fn vinyl_stage(side: Pixels, disc: Div, arm: Option<Img>) -> impl IntoElement {
     div()
         .relative()
-        .size(px(side))
+        .size(side)
         .flex_none()
         .child(
             div()
@@ -78,16 +77,14 @@ pub fn vinyl_stage(side: f32, disc: Option<Div>, arm_angle: f32) -> impl IntoEle
                 .flex()
                 .items_center()
                 .justify_center()
-                .children(disc),
+                .child(disc),
         )
-        .child(
-            img("images/vinylHandle.svg")
-                .debug_selector(|| "album-tonearm".into())
+        .children(arm.map(|arm| {
+            arm.debug_selector(|| "album-tonearm".into())
                 .absolute()
                 .left(relative(0.5 - TONEARM_SCALE / 2.))
                 .top(relative(-TONEARM_LIFT - TONEARM_SCALE / 2.))
                 .w(relative(TONEARM_SCALE))
                 .h(relative(TONEARM_SCALE))
-                .with_transformation(Transformation::rotate(radians(angle))),
-        )
+        }))
 }

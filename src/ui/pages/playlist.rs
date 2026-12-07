@@ -48,9 +48,9 @@ use crate::ui::components::{
     ACTION_BUTTON_HEIGHT, ACTION_BUTTON_PADDING, CELL_PADDING, COLUMN_GAP, DURATION_COLUMN_WIDTH,
     HEADER_HEIGHT, KeepRowHover, LIKE_COLUMN_WIDTH, PlayingIndicator, ResizeDragPreview,
     SECONDARY_FONT_WEIGHT, SongDisplay, TabBar, TabChanged, TabItem, TableColumn, artist_label,
-    centered_empty, hovered_row_after, index_column_width, like_icon_path, play_all_button,
-    play_count_label, quality_badge_path, row_hover_icon, search_clear_button, spinner,
-    text_with_matches, title_with_subtitle, virtual_table,
+    centered_empty, collapse_whitespace, hovered_row_after, index_column_width, like_icon_path,
+    play_all_button, play_count_label, quality_badge_path, row_hover_icon, search_clear_button,
+    spinner, text_with_matches, title_with_subtitle, virtual_table,
 };
 use crate::ui::cover_color::{Backdrop, blend_color};
 use crate::ui::events::{
@@ -795,7 +795,7 @@ impl PlaylistPage {
                             .text_size(px(13.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(colors.secondary_foreground)
-                            .child(playlist.creator.nickname.clone()),
+                            .child(collapse_whitespace(&playlist.creator.nickname).into_owned()),
                     )
             })
             .when(!tags.is_empty(), |author| {
@@ -855,7 +855,7 @@ impl PlaylistPage {
     fn rebuild_display_order(&mut self, cx: &App) {
         let sort = self.sort;
         let keyword: SharedString = self.search_input.read(cx).value().trim().into();
-        let folded_keyword = keyword.to_lowercase();
+        let folded_keyword = collapse_whitespace(&keyword).to_lowercase();
         let songs = &self.detail.read(cx).songs();
         let matched = (0..songs.len())
             .filter(|&index| keyword.is_empty() || song_matches(&songs[index], &folded_keyword))
