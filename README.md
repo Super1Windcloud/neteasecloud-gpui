@@ -1,68 +1,56 @@
 # NetEase-Music-GPUI
 
-使用 Rust 和 [GPUI Fast](https://github.com/longbridge/gpui-fast) 复刻网易云音乐桌面界面的练手项目，逐步接入真实账号、歌单和歌曲播放，学习原生 UI、共享状态与异步音频处理。
+An independent NetEase Cloud Music desktop client written in Rust. This learning project explores native UI, shared application state, and streaming audio with GPUI Kit and GPUI Fast.
 
-项目仍在开发中，主要在 macOS 上开发和验证。此分支正在迁移到 GPUI Fast；Windows、Linux 的迁移结果仍需在对应平台验证。
+Development and runtime testing focus on macOS. The release workflow also builds packages for Windows and Linux, where runtime testing is still limited.
 
-![GPUI 原生实现的网易云音乐界面](docs/images/screenshot.png)
+![NetEase-Music-GPUI desktop client](docs/images/screenshot.png)
 
-> [!TIP]
-> 是的，你没有看错！这不是原版而是 GPUI 原生实现！！
+## Features
 
+- **Sign in and browse your library.** Scan a QR code with the NetEase Cloud Music mobile app, or sign in with a phone number and an SMS code or password. Browse your playlists and liked songs.
+- **Discover music.** Browse Daily Recommendations, recommended playlists, and Personal Radar. Heartbeat Mode mixes your liked songs with similar tracks.
+- **Control playback.** View the queue, play a song next, and choose repeat, shuffle, and audio quality settings. The app saves the queue, playback position, and preferences between launches.
+- **Follow lyrics and comments.** Open Now Playing for a rotating record and synchronized lyrics. Click a lyric line to seek, or scroll down to browse song comments.
+- **Manage playlists.** Create playlists, add songs to them, and search or sort tracks within a playlist.
+- **Choose an appearance.** The app follows the system theme by default. The appearance button in the header lets you switch to a fixed light or dark theme.
 
-## 当前功能
+## Run from source
 
-- **登录和听歌**：使用网易云音乐 App 扫码登录，查看个人歌单和「我喜欢的音乐」，选择歌曲播放。
-- **发现音乐**：浏览每日推荐、推荐歌单和私人雷达，也可以开启心动模式，听红心歌曲和相似推荐。
-- **管理播放**：查看播放队列、插入下一首，选择循环、随机播放和音质；播放进度和设置会保留到下次使用。
-- **切换外观**：默认跟随系统明暗主题，也可以通过页头的外观按钮固定为浅色或深色。
-- **看歌词和评论**：展开播放页欣赏旋转唱片和逐行歌词，点击歌词跳转，还可以查看歌曲评论。
-- **整理歌单**：收藏歌曲、创建歌单，在歌单中搜索和排序。
+Use a recent stable Rust toolchain. On macOS, install the Xcode Command Line Tools. Windows builds require the Visual Studio C++ Build Tools and Windows SDK. For Linux build dependencies, see the [release workflow](.github/workflows/release.yml).
 
-## 运行
-
-需要较新的 Rust stable 工具链和网络连接。macOS 编译环境还需要 Xcode Command Line Tools，打包需要 Python 3.9+。
-
-在项目根目录运行：
+Run this command from the repository root.
 
 ```bash
 cargo run --locked
 ```
 
-Cargo 会下载锁定的 crates.io 依赖和 `ncm-api-rs` Git 提交。
+Cargo fetches the registry dependencies and the pinned `ncm-api-rs` Git revision. Keep the locally stored `session.cookie` private.
 
-启动后使用网易云音乐 App 扫码登录。登录会话保存在本地，请勿分享或提交 `session.cookie`。
+The default Cargo `dev` profile keeps incremental compilation and debug assertions enabled and sets `debug = 0` to speed up compilation.
 
-## 打包
+## Build a distributable package
 
-在目标平台运行以下命令，产物位于 `target/bundle/`（Windows 可用 `py -3`）：
+Install Python 3.9 or later and run the packaging script on the target platform.
 
 ```bash
 python3 scripts/package.py
 ```
 
-macOS 生成 `.app`，Windows 生成 ZIP，Linux 生成 `tar.gz`。请分发完整的应用或压缩包；Linux 包需要兼容的系统库和图形环境。构建选项和平台说明见 [打包脚本说明](scripts/README.md)。
+On Windows, use `py -3 scripts/package.py`. The script builds a release binary and copies the resources needed at runtime to `target/bundle/`. It produces a macOS `.app`, a Windows ZIP, or a Linux `.tar.gz`. Keep the bundle or extracted package together when distributing it. Linux packages require compatible system libraries, a graphical session, and a Vulkan driver. [Packaging guide (Chinese)](scripts/README.md)
 
-## 技术栈
+## Architecture
 
-| 依赖 | 用途 |
+| Layer | Responsibility |
 | --- | --- |
-| gpui-kit 0.9.1（GPUI Fast 0.1.15 后端） | 原生窗口、布局、组件与 Entity 状态管理 |
-| ncm-api-rs | 网易云账号、歌单、歌曲详情和播放地址接口 |
-| Tokio / reqwest | 异步网络请求与音频下载 |
-| CPAL | 音频设备与直接 PCM 输出 |
-| Symphonia | 音频格式解析、跳转和可报告错误的后台解码 |
-| serde / serde_json | API 数据解析 |
+| `src/ui/` | Views and interaction state, using GPUI Kit 0.9.1 with the GPUI Fast 0.1.15 backend |
+| `src/state/` | Shared GPUI entities that refresh page data in the background and keep existing results visible during refreshes |
+| `src/api/` and `src/models/` | NetEase Cloud Music requests through `ncm-api-rs`, plus typed response parsing |
+| `src/playback/` | Queue management, HTTP Range streaming and caching, Symphonia decoding, and CPAL audio output |
 
-音频下载直接使用标准 `reqwest`；GPUI 图片请求使用 `reqwest-client` 适配器。适配器内部依赖 `gpui-pre-reqwest` 分支，因此两者各自复用客户端和连接池。
+Music requests and audio downloads use Tokio and Reqwest. GPUI image requests use a separate `gpui-pre-reqwest-client` adapter and connection pool. [Architecture notes (Chinese)](docs/architecture.md) · [GPUI Kit 0.9.1](https://docs.rs/gpui-kit/0.9.1/gpui_kit/) · [GPUI Fast](https://github.com/longbridge/gpui-fast)
 
-## 项目结构
-
-`api/` 负责接口，`models/` 负责类型和解析，`state/` 持有共享数据，`ui/` 订阅数据并渲染，`playback/` 管理队列、音频和缓存。页面进入时后台刷新，已有内容保留到新数据返回。
-
-架构约定与播放链路见 [docs/architecture.md](docs/architecture.md)。开发时默认向控制台输出请求状态与耗时，可用 `RUST_LOG=warn,netease_music_gpui=debug cargo run --locked` 调整日志级别。
-
-## 开发验证
+## Development checks
 
 ```bash
 cargo fmt --check
@@ -71,10 +59,17 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
-## 当前限制
+The standard test suite runs headlessly with local fixtures. Tests against the live API are opt-in. The library smoke test uses `COOKIE` when set and otherwise loads the saved session.
 
-- 高音质取决于账号权限和歌曲资源；接口可能返回较低音质、试听片段，或因权限和下架状态无法播放。
-- 磁盘音频缓存预算为 2 GiB，单曲上限为 512 MiB。服务器不支持 Range 时回退到顺序下载，未下载位置仍需要等待。
-- MP3 为避免从头扫描采用 Coarse 跳转，VBR 文件的定位可能近似。
-- 播放队列暂不支持排序和删除。
-- 下载、分享等功能以及部分页面仍是占位；歌单支持本地歌曲搜索和虚拟评论列表，收藏者标签尚未实现内容加载。
+```bash
+cargo test --locked cookie_can_load_real_library -- --ignored
+```
+
+Development logs show request outcomes and timings. Set `RUST_LOG=warn,netease_music_gpui=debug` before launching to select the log level explicitly.
+
+## Current limitations
+
+- Audio quality and playback availability depend on the account and track. The service may return a lower quality, a preview, or a playback error.
+- The disk cache holds up to 2 GiB, with a 512 MiB limit per track. Servers that ignore HTTP Range requests use sequential downloads, so seeking into an undownloaded segment may require waiting.
+- MP3 uses coarse seeking, so seeking in variable-bitrate files can be approximate.
+- Queue reordering and removal, downloads, sharing, and the playlist Collectors tab are still pending.
