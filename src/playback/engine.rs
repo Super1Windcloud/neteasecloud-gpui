@@ -69,9 +69,13 @@ impl PlayerEngine {
         let errors = self.control.clone();
         let stream = device
             .build_output_stream(
-                &stream_config,
+                stream_config,
                 move |buffer: &mut [f32], _| write_output(buffer, &control),
                 move |error| {
+                    // 0.18 会报告瞬时欠载或溢出，输出流仍可继续使用。
+                    if error.kind() == cpal::ErrorKind::Xrun {
+                        return;
+                    }
                     errors.playing.store(false, Ordering::Release);
                     *errors.error.lock().unwrap() = Some(format!("音频输出失败：{error}"));
                 },

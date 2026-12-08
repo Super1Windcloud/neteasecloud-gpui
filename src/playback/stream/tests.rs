@@ -544,7 +544,7 @@ async fn mp3_hires_flac_and_aac_decode_seek_and_finish_without_a_device() {
         }
         audio.seek(Duration::from_millis(500));
         wait_pcm(&audio.pcm).await;
-        tokio::task::spawn_blocking(move || {
+        let (audio, mut source) = tokio::task::spawn_blocking(move || {
             let deadline = std::time::Instant::now() + Duration::from_secs(3);
             let mut audible = false;
             while !audio.finished() && audio.error().is_none() {
@@ -556,9 +556,14 @@ async fn mp3_hires_flac_and_aac_decode_seek_and_finish_without_a_device() {
             assert!(audio.error().is_none(), "{:?}", audio.error());
             assert!(audio.finished());
             assert!(audio.position() >= Duration::from_millis(900));
+            (audio, source)
         })
         .await
         .unwrap();
+        audio.seek(Duration::ZERO);
+        wait_pcm(&audio.pcm).await;
+        assert!(next_audible(&mut source).await.abs() > 0.);
+        assert!(audio.position() < Duration::from_millis(500));
     }
 }
 

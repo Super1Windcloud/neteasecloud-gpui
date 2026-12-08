@@ -11,12 +11,13 @@ use std::{
     time::Duration,
 };
 use symphonia::core::{
-    audio::SampleBuffer,
-    codecs::{CODEC_TYPE_FLAC, CODEC_TYPE_MP3, DecoderOptions},
+    codecs::audio::{
+        AudioDecoderOptions,
+        well_known::{CODEC_ID_FLAC, CODEC_ID_MP3},
+    },
     errors::Error,
-    formats::{FormatOptions, SeekMode, SeekTo},
+    formats::{SeekMode, SeekTo, TrackType, probe::Hint},
     io::MediaSourceStream,
-    probe::Hint,
     units::{Time, TimeBase},
 };
 
@@ -128,7 +129,12 @@ pub(super) fn decode(
 }
 
 fn time_duration(time: Time) -> Duration {
-    Duration::from_secs(time.seconds) + Duration::from_secs_f64(time.frac)
+    // 编码器的预滚包可带负时间戳，播放进度从零开始。
+    let nanos = time.as_nanos().max(0);
+    Duration::new(
+        (nanos / 1_000_000_000) as u64,
+        (nanos % 1_000_000_000) as u32,
+    )
 }
 
 fn seek_time(position: Duration, native_target: Duration, target: Duration) -> Duration {
@@ -156,27 +162,37 @@ fn decode_generation(
         eof: eof.clone(),
     };
     let stream = MediaSourceStream::new(Box::new(reader), Default::default());
-    let options = FormatOptions {
-        enable_gapless: true,
-        ..Default::default()
-    };
     let mut format = symphonia::default::get_probe()
-        .format(&Hint::new(), stream, &options, &Default::default())
-        .map_err(|error| DecodeFailure::from_error("音频格式读取失败", error))?
-        .format;
+        .probe(&Hint::new(), stream, Default::default(), Default::default())
+        .map_err(|error| DecodeFailure::from_error("音频格式读取失败", error))?;
     let track = format
-        .default_track()
+        .default_track(TrackType::Audio)
         .ok_or_else(|| DecodeFailure::operation("音频中没有可播放的轨道"))?;
     let track_id = track.id;
-    let params = track.codec_params.clone();
-    let time_base = params
+    let params = track
+        .codec_params
+        .as_ref()
+        .and_then(|params| params.audio())
+        .ok_or_else(|| DecodeFailure::operation("音频缺少解码参数"))?;
+    let sample_time_base = params.sample_rate.and_then(TimeBase::try_from_recip);
+    let time_base = track
         .time_base
-        .or_else(|| params.sample_rate.map(|rate| TimeBase::new(1, rate)))
+        .or(sample_time_base)
         .ok_or_else(|| DecodeFailure::operation("音频缺少时间基准"))?;
-    let native_duration = params
-        .n_frames
-        .map(|frames| time_duration(time_base.calc_time(frames)));
-    let duration = if params.codec == CODEC_TYPE_MP3 {
+    let native_duration = track
+        .duration
+        .and_then(|duration| time_base.calc_duration(duration))
+        .or_else(|| sample_time_base?.calc_duration(track.num_frames?.into()))
+        .map(time_duration);
+    let codec = params.codec;
+    let sample_rate = params.sample_rate.filter(|rate| *rate > 0).unwrap_or(48000);
+    let mut decoder = symphonia::default::get_codecs()
+        .make_audio_decoder(
+            params,
+            &AudioDecoderOptions::default().verify(target.is_zero()),
+        )
+        .map_err(|error| DecodeFailure::from_error("音频解码器初始化失败", error))?;
+    let duration = if codec == CODEC_ID_MP3 {
         source_duration.or(native_duration)
     } else {
         native_duration
@@ -190,7 +206,7 @@ fn decode_generation(
         target = target.min(duration.saturating_sub(Duration::from_micros(1)));
     }
     // MP3 无 Xing 时容器时长是估计。按可信 API 时长换算粗定位的比例，避免提前钳制目标。
-    let native_target = if params.codec == CODEC_TYPE_MP3
+    let native_target = if codec == CODEC_ID_MP3
         && let (Some(native), Some(duration)) = (native_duration, duration)
         && !duration.is_zero()
     {
@@ -202,44 +218,38 @@ fn decode_generation(
     if !target.is_zero() {
         // ponytail: MP3 Coarse 按字节比例定位；VBR 精确跳转需接入 Xing/VBRI 索引。
         // MP3 的 Accurate 模式会从头扫描；FLAC/MP4 使用自身索引。
+        let time = Time::try_from_nanos_u128(native_target.as_nanos())
+            .ok_or_else(|| DecodeFailure::operation("播放位置超出可跳转范围"))?;
         let seeked = format
             .seek(
                 SeekMode::Coarse,
                 SeekTo::Time {
-                    time: Time::from(native_target.as_secs_f64()),
+                    time,
                     track_id: Some(track_id),
                 },
             )
             .map_err(|error| DecodeFailure::operation(format!("无法跳转播放位置：{error}")))?;
         expected_position = seek_time(
-            time_duration(time_base.calc_time(seeked.actual_ts)),
+            time_duration(time_base.calc_time_saturating(seeked.actual_ts)),
             native_target,
             target,
         );
     }
-    let mut decoder = symphonia::default::get_codecs()
-        .make(
-            &params,
-            &DecoderOptions {
-                verify: target.is_zero(),
-            },
-        )
-        .map_err(|error| DecodeFailure::from_error("音频解码器初始化失败", error))?;
     let mut decoded_end = expected_position;
     let mut decoded_any = false;
+    let mut buffer = Vec::<f32>::new();
     loop {
         if !pcm.control.is_current(generation) {
             return Ok(());
         }
         let packet = match format.next_packet() {
-            Ok(packet) => packet,
-            Err(Error::IoError(error)) if error.kind() == io::ErrorKind::UnexpectedEof => {
+            Ok(Some(packet)) => packet,
+            Ok(None) => {
                 // 文件真正读完且时长匹配才算 EOF；文件内部的短读属于损坏。
-                let tolerance =
-                    Duration::from_secs_f64(2. / params.sample_rate.unwrap_or(48000) as f64);
+                let tolerance = Duration::from_secs_f64(2. / f64::from(sample_rate));
                 let complete = decoded_any
-                    && if params.codec == CODEC_TYPE_MP3 {
-                        // MP3 缺少 Xing 时，n_frames 仅是码率估算，不能据此判定损坏。
+                    && if codec == CODEC_ID_MP3 {
+                        // MP3 缺少 Xing 时，容器时长仅是码率估算，不能据此判定损坏。
                         eof.load(Ordering::Acquire)
                     } else {
                         duration.map_or_else(
@@ -259,44 +269,44 @@ fn decode_generation(
             }
             Err(error) => return Err(DecodeFailure::from_error("音频读取失败", error)),
         };
-        if packet.track_id() != track_id {
+        if packet.track_id != track_id {
             continue;
         }
         let audio = decoder
             .decode(&packet)
             .map_err(|error| DecodeFailure::from_error("音频解码失败", error))?;
-        let spec = *audio.spec();
-        let channels = u16::try_from(spec.channels.count())
+        let spec = audio.spec();
+        let channels = u16::try_from(spec.channels().count())
             .map_err(|_| DecodeFailure::operation("音频声道过多"))?;
-        if channels == 0 || spec.rate == 0 {
+        let rate = spec.rate();
+        if channels == 0 || rate == 0 {
             return Err(DecodeFailure::corrupt("音频声道或采样率无效"));
         }
-        if output_spec.is_some_and(|expected| expected != (channels, spec.rate)) {
+        if output_spec.is_some_and(|expected| expected != (channels, rate)) {
             return Err(DecodeFailure::operation("歌曲播放期间声道或采样率发生变化"));
         }
-        *output_spec = Some((channels, spec.rate));
-        let mut buffer = SampleBuffer::<f32>::new(audio.capacity() as u64, spec);
-        buffer.copy_interleaved_ref(audio);
+        *output_spec = Some((channels, rate));
+        audio.copy_to_vec_interleaved(&mut buffer);
         // Symphonia 的解码器已处理 gapless trim，包时间戳对应解码后的有效样本。
         let position = seek_time(
-            time_duration(time_base.calc_time(packet.ts())),
+            time_duration(time_base.calc_time_saturating(packet.pts)),
             native_target,
             target,
         );
-        if params.codec == CODEC_TYPE_FLAC && position > decoded_end + Duration::from_micros(100) {
+        if codec == CODEC_ID_FLAC && position > decoded_end + Duration::from_micros(100) {
             return Err(DecodeFailure::corrupt("音频帧缺失或已损坏，请重试"));
         }
-        let frames = buffer.samples().len() / channels as usize;
-        decoded_end = position + Duration::from_secs_f64(frames as f64 / spec.rate as f64);
+        let frames = audio.frames();
+        decoded_end = position + Duration::from_secs_f64(frames as f64 / f64::from(rate));
         decoded_any |= frames > 0;
-        let skip = ((target.saturating_sub(position).as_secs_f64() * spec.rate as f64).ceil()
+        let skip = ((target.saturating_sub(position).as_secs_f64() * f64::from(rate)).ceil()
             as usize)
             .min(frames);
-        let samples = &buffer.samples()[skip * channels as usize..];
+        let samples = &buffer[skip * channels as usize..];
         if samples.is_empty() {
             continue;
         }
-        let chunk_samples = (spec.rate as usize / 20).max(1) * channels as usize;
+        let chunk_samples = (rate as usize / 20).max(1) * channels as usize;
         for (index, samples) in samples.chunks(chunk_samples).enumerate() {
             // 分配和复制放在锁外，音频回调换块时只需与短暂的队列操作竞争。
             let chunk = Chunk {
@@ -304,8 +314,7 @@ fn decode_generation(
                 generation,
                 position: position
                     + Duration::from_secs_f64(
-                        (skip + index * chunk_samples / channels as usize) as f64
-                            / spec.rate as f64,
+                        (skip + index * chunk_samples / channels as usize) as f64 / f64::from(rate),
                     ),
             };
             let mut data = pcm.data.lock().unwrap();
@@ -321,7 +330,7 @@ fn decode_generation(
             data.queued_samples += samples.len();
             data.chunks.push_back(chunk);
             let buffered = data.queued_samples
-                >= (spec.rate as f64 * channels as f64 * BUFFER_SECONDS) as usize;
+                >= (f64::from(rate) * f64::from(channels) * BUFFER_SECONDS) as usize;
             drop(data);
             pcm.changed.notify_all();
             if buffered {

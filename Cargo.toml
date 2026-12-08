@@ -4,12 +4,14 @@ version = "0.1.1"
 edition = "2024"
 
 [dependencies]
-reqwest-client = { package = "gpui-pre-reqwest-client", version = "=0.3.12" }
+# 与 GPUI Fast 使用同一版 gpui-pre-http-client，保持适配器的类型兼容。
+reqwest-client = { package = "gpui-pre-reqwest-client", version = "=0.3.15" }
 # 图片适配器使用的 reqwest 分支；显式构造客户端以关闭自动代理发现。
 gpui-reqwest = { package = "gpui-pre-reqwest", version = "=0.12.15", default-features = false, features = ["rustls-tls-native-roots", "http2"] }
-gpui-kit = { version = "=0.9.1", default-features = false, features = [
+gpui-kit = { version = "=0.12.0", default-features = false, features = [
     "component",
     "gpui-fast",
+    "x11",
 ] }
 # 固定 fork 提交，保留验证码登录修复及现有 API 契约。
 ncm-api-rs = { git = "https://github.com/AMagicPear/ncm-api-rs.git", rev = "9f107048bfe4c33f2a3f90a70dc4418191d4f2b1" }
@@ -19,24 +21,25 @@ serde = { version = "1", features = ["derive"] }
 time = { version = "0.3", features = ["local-offset"] }
 # 跟随 ncm-api-rs 的 reqwest 0.12
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
-cpal = "0.17.3"
-symphonia = { version = "0.5.5", default-features = false, features = ["flac", "mp3", "aac", "isomp4", "ogg", "vorbis", "wav", "pcm", "alac"] }
-souvlaki = { version = "0.8.3", default-features = false, features = ["use_zbus"] }
+cpal = "0.18.2"
+symphonia = { version = "0.6.1", default-features = false, features = ["flac", "mp3", "aac", "isomp4", "ogg", "vorbis", "wav", "pcm", "alac", "id3v2"] }
+souvlaki = { version = "0.9.3", default-features = false, features = ["use_zbus"] }
 tray-icon = { version = "0.26.1", default-features = false, features = ["ksni"] }
 anyhow = "1"
 log = "0.4"
 tracing-subscriber = "0.3"
 # 用于随机播放；gpui 依赖同一版本
 rand = "0.9"
-sha2 = "0.10"
+sha2 = "0.11"
+hex = "0.4"
 # 解析网页「点击打开客户端」按钮的 orpheus:// 唤起链接（base64 载荷）。
 base64 = "0.22"
 tempfile = "3"
 smallvec = "1"
 image = { version = "0.25", default-features = false }
-resvg = { version = "0.46", default-features = false, features = ["text"] }
+resvg = { version = "0.49", default-features = false, features = ["text"] }
 # 二维码编码；SVG 直接交给 GPUI 渲染，不需要图像编码依赖。
-qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 raw-window-handle = "0.6"

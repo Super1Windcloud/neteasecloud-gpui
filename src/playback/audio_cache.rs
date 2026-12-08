@@ -195,7 +195,7 @@ impl AudioCacheStore {
             source.duration.map(|duration| duration.as_micros()),
         ))
         .map_err(|error| format!("音频缓存标识生成失败：{error}"))?;
-        let key = format!("{:x}", Sha256::digest(serialized));
+        let key = hex::encode(Sha256::digest(serialized));
         let mut state = self.state.lock().unwrap();
         // Do not drop an upgraded last Arc while holding the store mutex: Drop locks it.
         if let Some(lease) = state.active.get(&key).and_then(Weak::upgrade) {
@@ -250,10 +250,7 @@ impl AudioCacheStore {
         // Reserve before create_new. The caller must enforce lease.limit() while writing.
         loop {
             let nonce = rand::random::<u128>();
-            let file = format!(
-                "{:x}",
-                Sha256::digest(format!("{key}:{nonce:032x}").as_bytes())
-            );
+            let file = hex::encode(Sha256::digest(format!("{key}:{nonce:032x}")));
             let part_path = self.root.join(format!("{file}.part"));
             let audio_path = self.root.join(format!("{file}.audio"));
             if state.pinned.contains_key(&file)

@@ -152,7 +152,7 @@ fn image_extension(bytes: &[u8]) -> Option<&'static str> {
 }
 
 fn cache_name(url: &str) -> String {
-    format!("{:x}", Sha256::digest(url.as_bytes()))
+    hex::encode(Sha256::digest(url.as_bytes()))
 }
 
 #[cfg(test)]
@@ -213,7 +213,10 @@ mod tests {
 
     #[test]
     fn cache_name_only_depends_on_the_address() {
-        assert_eq!(cache_name("https://a/b.jpg"), cache_name("https://a/b.jpg"));
+        assert_eq!(
+            cache_name("https://a/b.jpg"),
+            "714b906f270156884c959120e5ff318f43204a7bebb037b76c90cc239b16c4f6"
+        );
         assert_ne!(cache_name("https://a/b.jpg"), cache_name("https://a/b.png"));
     }
 }
