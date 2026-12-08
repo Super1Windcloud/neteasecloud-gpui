@@ -18,6 +18,33 @@ use crate::ui::shell::MainWindow;
 pub const APP_NAME: &str = "网易云音乐";
 pub const APP_ID: &str = "dev.netease-music-gpui";
 
+/// 为 `cargo run` 等直接启动的可执行文件设置 Dock 图标。
+#[cfg(target_os = "macos")]
+pub(crate) fn set_unbundled_dock_icon() {
+    use objc2::{AllocAnyThread, MainThreadMarker};
+    use objc2_app_kit::{NSApplication, NSImage};
+    use objc2_foundation::{NSBundle, NSData, ns_string};
+
+    if NSBundle::mainBundle()
+        .objectForInfoDictionaryKey(ns_string!("CFBundleIconFile"))
+        .is_some()
+    {
+        return;
+    }
+    let Some(main_thread) = MainThreadMarker::new() else {
+        log::warn!("设置 Dock 图标需要在主线程执行");
+        return;
+    };
+    let data = NSData::with_bytes(include_bytes!("../packaging/163Music.icns"));
+    let Some(icon) = NSImage::initWithData(NSImage::alloc(), &data) else {
+        log::warn!("无法加载内置 Dock 图标");
+        return;
+    };
+    let application = NSApplication::sharedApplication(main_thread);
+    // SAFETY: 当前位于 AppKit 主线程，并传入了有效、非空的 NSImage。
+    unsafe { application.setApplicationIconImage(Some(&icon)) };
+}
+
 /// Linux 由应用绘制标题栏；其他平台沿用 GPUI 默认的窗口装饰。
 pub fn window_decorations() -> Option<WindowDecorations> {
     if cfg!(target_os = "linux") {

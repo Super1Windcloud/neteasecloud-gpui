@@ -53,6 +53,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     application.run(move |cx: &mut App| {
         cx.set_app_identity(desktop::APP_ID, desktop::APP_NAME);
+        #[cfg(target_os = "macos")]
+        desktop::set_unbundled_dock_icon();
         cx.set_global(api);
         theme::load_fonts(cx).expect("failed to load external dolphin fonts");
         gpui_kit::init(cx);
