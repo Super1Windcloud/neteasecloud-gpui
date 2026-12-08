@@ -45,6 +45,8 @@ windows = { version = "0.62.2", features = ["Foundation", "Media", "Storage_Stre
 
 [target.'cfg(target_os = "macos")'.dependencies]
 raw-window-handle = "0.6"
+tracing = { version = "0.1", default-features = false }
+tracing-log = "0.2"
 objc2 = "0.6"
 objc2-foundation = "0.3.2"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSView", "NSWindow", "NSControl", "NSButton", "NSBitmapImageRep", "NSImage", "NSImageRep", "NSGraphics", "NSStatusItem", "NSStatusBarButton"] }

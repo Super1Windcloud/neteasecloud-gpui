@@ -220,7 +220,37 @@ impl AssetSource for Assets {
 
 #[cfg(test)]
 mod tests {
-    use super::{DEFAULT_TRACK_COVER, resource_directory, thumbnail_url, track_cover_url};
+    use super::{Assets, DEFAULT_TRACK_COVER, resource_directory, thumbnail_url, track_cover_url};
+    use gpui::AssetSource;
+    use std::path::Path;
+
+    #[test]
+    fn svg_fallback_fonts_load_from_app_assets() {
+        use resvg::usvg::fontdb::{Database, Family, Query};
+
+        let assets = Assets {
+            base: Path::new(env!("CARGO_MANIFEST_DIR")).join("assets"),
+        };
+        for (path, family) in [
+            (
+                "fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf",
+                "IBM Plex Sans",
+            ),
+            ("fonts/lilex/Lilex-Regular.ttf", "Lilex"),
+        ] {
+            let mut database = Database::new();
+            database.load_font_data(assets.load(path).unwrap().unwrap().into_owned());
+            assert!(
+                database
+                    .query(&Query {
+                        families: &[Family::Name(family)],
+                        ..Query::default()
+                    })
+                    .is_some(),
+                "{path} does not provide {family}"
+            );
+        }
+    }
 
     #[test]
     fn missing_cover_addresses_use_the_bundled_image() {
