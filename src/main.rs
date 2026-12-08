@@ -58,6 +58,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         cx.set_global(api);
         theme::load_fonts(cx).expect("failed to load external dolphin fonts");
         gpui_kit::init(cx);
+        #[cfg(target_os = "macos")]
+        desktop::install_app_menu(cx);
         theme::init(persistence.clone(), cx);
         let bounds = Bounds::centered(None, main_window_size(cx), cx);
         // Dock 菜单在窗口构建后单独安装，需要拿到播放与音乐库 Entity。

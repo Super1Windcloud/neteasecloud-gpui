@@ -18,6 +18,20 @@ use crate::ui::shell::MainWindow;
 pub const APP_NAME: &str = "网易云音乐";
 pub const APP_ID: &str = "dev.netease-music-gpui";
 
+#[cfg(target_os = "macos")]
+#[derive(Action, Clone, PartialEq)]
+#[action(namespace = netease_music)]
+struct Quit;
+
+/// 注册 macOS 应用菜单和全局退出快捷键。
+#[cfg(target_os = "macos")]
+pub(crate) fn install_app_menu(cx: &mut App) {
+    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+    let quit = gpui::MenuItem::action(format!("退出{APP_NAME}"), Quit);
+    cx.set_menus([gpui::Menu::new(APP_NAME).items([quit])]);
+}
+
 /// 为 `cargo run` 等直接启动的可执行文件设置 Dock 图标。
 #[cfg(target_os = "macos")]
 pub(crate) fn set_unbundled_dock_icon() {
