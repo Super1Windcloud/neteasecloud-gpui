@@ -1,4 +1,4 @@
-//! 全局提示条：浮在窗口正中的悬浮胶囊。
+//! 全局提示条：浮在播放进度条上方的胶囊。
 //!
 //! 它是全应用唯一的一条提示通道：任何组件只要说一句「心动模式开启中」，
 //! 不管当时在哪个页面、哪个窗口层，都能被看见。做法是一个全局实体
@@ -12,10 +12,14 @@ use gpui::{
 };
 use gpui_kit::base::{Presence, Theme, Transition};
 
+use super::player_bar::PLAYER_BAR_HEIGHT;
+
 /// 胶囊高度。官方是 44px，一行字撑不满，就靠这个高度把它做成一个「块」。
 const TOAST_HEIGHT: f32 = 44.;
 /// 胶囊左右留白。文字短的提示也不会缩成一个圆点。
 const TOAST_PADDING: f32 = 20.;
+/// 胶囊底边到进度条的距离，给进度条向上扩展的命中区留出空间。
+const TOAST_PROGRESS_GAP: f32 = 12.;
 /// 停留时长：够读完一句话，又不至于挡住界面。
 const TOAST_DURATION: Duration = Duration::from_secs(2);
 /// 进出场时长。
@@ -95,15 +99,15 @@ impl Render for Toast {
         let Some(message) = self.message.clone() else {
             return div().into_any_element();
         };
-        // 一个进度同时驱动透明度和位置：出现时从上方一点淡入正中，
-        // 消失时原路退回——同一个式子正着反着都能用。
+        // 提示从上方淡入，退场时原路返回，动效也避开进度条。
         let travel = TOAST_TRAVEL * (1. - presence.progress);
         let width = f32::from(window.viewport_size().width);
         div()
             .absolute()
-            .inset_0()
+            .left_0()
+            .right_0()
+            .bottom(px(PLAYER_BAR_HEIGHT + TOAST_PROGRESS_GAP))
             .flex()
-            .items_center()
             .justify_center()
             .child(
                 div()
