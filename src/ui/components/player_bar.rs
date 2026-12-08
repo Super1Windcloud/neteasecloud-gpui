@@ -425,6 +425,7 @@ impl Render for PlayerBar {
         let liked = song_id.is_some_and(|song_id| self.library.read(cx).is_liked(song_id));
         let counts = self.song_counts.read(cx).counts();
         let snapshot = self.playback.read(cx).snapshot();
+        let blocked_song_id = snapshot.blocked_song_id();
         let mode = snapshot.mode;
         // 心动模式生效后模式本身就是那一档；还在加载时队列尚未换上，
         // 模式还是原来那一档，就先用心动图标提示正在准备。
@@ -556,7 +557,23 @@ impl Render for PlayerBar {
                                             .text_size(px(13.))
                                             .truncate()
                                             .child(artist),
-                                    ),
+                                    )
+                                    .when_some(blocked_song_id, |info, song_id| {
+                                        info.child(
+                                            Button::new("player-open-official-song")
+                                                .self_start()
+                                                .mt(px(3.))
+                                                .cursor_pointer()
+                                                .text_size(px(13.))
+                                                .text_color(colors.foreground)
+                                                .underline()
+                                                .child("在网易云打开")
+                                                .on_click(move |_, _, cx| {
+                                                    cx.stop_propagation();
+                                                    crate::desktop::open_official_song(song_id, cx);
+                                                }),
+                                        )
+                                    }),
                             )
                             // 已喜欢 hover 淡一档的红；未喜欢和评论按背景亮度轻微提亮。
                             .child(self.interaction_count(

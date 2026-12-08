@@ -29,6 +29,26 @@ pub enum PlaybackEvent {
     QueueInserted,
 }
 
+#[derive(Debug)]
+pub enum PlaybackError {
+    ServiceBlocked(String),
+    Other(String),
+}
+
+impl PlaybackError {
+    pub fn message(&self) -> &str {
+        match self {
+            Self::ServiceBlocked(message) | Self::Other(message) => message,
+        }
+    }
+}
+
+impl From<String> for PlaybackError {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
 /// 控制器的只读视图；UI 通过 snapshot() 借用，不能直接修改播放状态。
 pub struct PlaybackSnapshot {
     /// 每次重新加载递增，UI 用来隔离旧歌曲或旧音质的拖动事件。
@@ -49,8 +69,8 @@ pub struct PlaybackSnapshot {
     pub heart_error: Option<String>,
     pub quality: AudioQualityLevel,
     pub actual_quality: Option<AudioQualityLevel>,
-    /// 下载、解码或设备错误；失败后停止，可从保留的位置重试。
-    pub error: Option<String>,
+    /// 音源请求、下载、解码或设备错误；失败后停止，可从保留的位置重试。
+    pub error: Option<PlaybackError>,
     /// 0..=1，默认 1。
     pub volume: f32,
 }
@@ -72,6 +92,17 @@ impl Default for PlaybackSnapshot {
             actual_quality: None,
             error: None,
             volume: 1.,
+        }
+    }
+}
+
+impl PlaybackSnapshot {
+    pub fn blocked_song_id(&self) -> Option<u64> {
+        match self.error {
+            Some(PlaybackError::ServiceBlocked(_)) => {
+                self.current_song.as_ref().map(|song| song.id)
+            }
+            _ => None,
         }
     }
 }

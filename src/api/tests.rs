@@ -79,11 +79,12 @@ async fn api_risk_response_preserves_http_status_body_cookie_and_message() {
         assert_eq!(response.body, body);
         assert_eq!(response.code(), Some(-460));
         assert_eq!(response.cookie, ["fixture=preserved"]);
-        let message = MusicApi::request(std::future::ready(Ok(response)))
+        let error = MusicApi::request_with_code(std::future::ready(Ok(response)))
             .await
             .unwrap_err();
+        assert_eq!(error.code, Some(-460));
         assert_eq!(
-            message,
+            error.message,
             "检测到您的网络环境存在风险，请稍后再试（HTTP 200，业务码 -460）"
         );
     }

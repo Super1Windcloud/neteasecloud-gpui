@@ -2,7 +2,7 @@ use std::{collections::HashMap, time::Duration};
 
 use ncm_api_rs::Query;
 
-use super::{ApiClient, MusicApi};
+use super::{ApiClient, MusicApi, RequestError};
 use crate::models::{
     AudioQualityLevel, AudioSourceInfo, LyricLine, Song, SongComments, attach_privileges,
     parse_comment_page,
@@ -67,12 +67,12 @@ impl MusicApi {
         parse_comment_page(response.body, offset)
     }
 
-    pub async fn song_source(
+    pub(crate) async fn song_source(
         client: ApiClient,
         song_id: u64,
         quality: AudioQualityLevel,
-    ) -> Result<AudioSourceInfo, String> {
-        let response = Self::request(
+    ) -> Result<AudioSourceInfo, RequestError> {
+        let response = Self::request_with_code(
             client.song_url_v1(
                 &Query::new()
                     .param("id", &song_id.to_string())
@@ -80,7 +80,7 @@ impl MusicApi {
             ),
         )
         .await?;
-        song_source_info(&response.body, song_id)
+        song_source_info(&response.body, song_id).map_err(RequestError::from)
     }
 
     /// 逐首提交，返回已成功的 ID 与首个错误，供调用方回滚未生效部分。

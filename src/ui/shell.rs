@@ -85,7 +85,7 @@ impl MainWindow {
                 let failure = snapshot
                     .error
                     .as_ref()
-                    .map(|message| (snapshot.revision, message.clone()));
+                    .map(|error| (snapshot.revision, error.message().to_owned()));
                 // 每次加载只提示一次；重试同一首歌会有新 revision，仍能再次报错。
                 if failure != reported_playback_error {
                     if let Some((_, message)) = &failure {

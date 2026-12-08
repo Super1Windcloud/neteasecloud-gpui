@@ -223,7 +223,7 @@ mod tests {
         state.loading = true;
         assert_eq!(playback_status(&state, true), MediaPlayback::Stopped);
         state.loading = false;
-        state.error = Some("解码失败".into());
+        state.error = Some("解码失败".to_owned().into());
         assert_eq!(playback_status(&state, true), MediaPlayback::Stopped);
         state.error = None;
         state.position = state.duration;

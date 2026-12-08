@@ -319,6 +319,35 @@ enum OrpheusTarget {
     Playlist(u64),
 }
 
+pub fn open_official_song(song_id: u64, cx: &mut App) {
+    let web_url = format!("https://music.163.com/#/song?id={song_id}");
+    #[cfg(target_os = "macos")]
+    {
+        let launch = cx.background_executor().spawn(async move {
+            // 本应用也注册了 orpheus，按 Bundle ID 将链接交给官方客户端。
+            std::process::Command::new("/usr/bin/open")
+                .args(["-b", "com.netease.163music"])
+                .arg(official_song_deep_link(song_id))
+                .output()
+                .is_ok_and(|output| output.status.success())
+        });
+        cx.spawn(async move |cx| {
+            if !launch.await {
+                cx.update(|cx| cx.open_url(&web_url));
+            }
+        })
+        .detach();
+    }
+    #[cfg(not(target_os = "macos"))]
+    cx.open_url(&web_url);
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn official_song_deep_link(song_id: u64) -> String {
+    let payload = serde_json::json!({"type": "song", "id": song_id.to_string(), "cmd": "play"});
+    format!("orpheus://{}", BASE64.encode(payload.to_string()))
+}
+
 /// 解析 orpheus:// 唤起链接。官方网页用 `location.href = "orpheus://" + btoa(JSON)`
 /// 触发，cmd 只区分 play/download，这里统一按播放处理；其余类型（专辑、节目等）不响应。
 fn parse_orpheus_url(url: &str) -> Option<OrpheusTarget> {
@@ -695,7 +724,7 @@ fn rasterize_logo(renderer: &SvgRenderer, bytes: &[u8]) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     // 避免 glob 引入 GPUI 的 test 宏。
-    use super::{BASE64, OrpheusTarget, parse_orpheus_url};
+    use super::{BASE64, OrpheusTarget, official_song_deep_link, parse_orpheus_url};
     use base64::Engine as _;
 
     #[test]
@@ -703,6 +732,20 @@ mod tests {
         // music.163.com 歌曲页「点击打开客户端」实际发出的链接。
         let url = "orpheus://eyJ0eXBlIjoic29uZyIsImlkIjoiMjE5NDgwNzciLCJjbWQiOiJwbGF5In0=";
         assert_eq!(parse_orpheus_url(url), Some(OrpheusTarget::Song(21948077)));
+    }
+
+    #[test]
+    fn encodes_official_song_playback_link() {
+        let url = official_song_deep_link(21948077);
+        assert_eq!(parse_orpheus_url(&url), Some(OrpheusTarget::Song(21948077)));
+        let payload = BASE64
+            .decode(url.strip_prefix("orpheus://").unwrap())
+            .unwrap();
+        let payload: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+        assert_eq!(
+            payload,
+            serde_json::json!({"type": "song", "id": "21948077", "cmd": "play"})
+        );
     }
 
     #[test]

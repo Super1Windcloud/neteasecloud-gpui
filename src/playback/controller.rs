@@ -2,7 +2,7 @@ mod heart;
 pub(crate) use heart::HeartSession;
 
 use super::{
-    PlaybackEvent, PlaybackSnapshot,
+    PlaybackError, PlaybackEvent, PlaybackSnapshot,
     audio_cache::{AudioCacheStore, DEFAULT_CAPACITY, DEFAULT_MAX_FILE_BYTES},
     cover_art::CoverArtCache,
     engine::PlayerEngine,
@@ -19,7 +19,8 @@ use rand::seq::SliceRandom;
 use souvlaki::{MediaControlEvent, SeekDirection};
 use std::{sync::Arc, time::Duration};
 
-type AudioRequest = tokio::task::JoinHandle<Result<(StreamingAudio, BufferedSource), String>>;
+type AudioRequest =
+    tokio::task::JoinHandle<Result<(StreamingAudio, BufferedSource), PlaybackError>>;
 
 struct CancelAudioOnDrop(AudioRequest);
 
@@ -439,7 +440,12 @@ impl PlaybackController {
             }
             // 预加载失败只丢弃预加载结果；正式切到这首时按正常流程重试一次。
             // 每次新加载先获取当前权限/试听信息；不保存或复用会过期的播放 URL。
-            let source = MusicApi::song_source(client, song_id, quality).await?;
+            let source = MusicApi::song_source(client, song_id, quality)
+                .await
+                .map_err(|error| match error.code {
+                    Some(-460) => PlaybackError::ServiceBlocked(error.message),
+                    _ => PlaybackError::Other(error.message),
+                })?;
             let store = cache
                 .get_or_try_init(|| async move {
                     tokio::task::spawn_blocking(move || {
@@ -450,7 +456,9 @@ impl PlaybackController {
                 })
                 .await?
                 .clone();
-            StreamingAudio::open_cached(http, source, store, song_id).await
+            StreamingAudio::open_cached(http, source, store, song_id)
+                .await
+                .map_err(PlaybackError::from)
         })
     }
 
@@ -655,7 +663,7 @@ impl PlaybackController {
         cx.spawn(async move |this, cx| {
             let result = request
                 .await
-                .unwrap_or_else(|_| Err("音频加载任务失败".into()));
+                .unwrap_or_else(|_| Err(PlaybackError::Other("音频加载任务失败".into())));
             let _ = this.update(cx, |this, cx| {
                 if this.finish(load_revision, result) {
                     this.publish(cx, PlaybackEvent::SnapshotChanged);
@@ -669,7 +677,7 @@ impl PlaybackController {
     fn finish(
         &mut self,
         load_revision: u64,
-        result: Result<(StreamingAudio, BufferedSource), String>,
+        result: Result<(StreamingAudio, BufferedSource), PlaybackError>,
     ) -> bool {
         // 同一首歌也可能重新请求；旧结果在这里丢弃，资源会随之取消。
         if self.state.revision != load_revision {
@@ -693,7 +701,7 @@ impl PlaybackController {
                         self.state.is_playing = self.play_when_ready && self.engine.start();
                         self.state.buffering = self.state.is_playing && self.engine.buffering();
                     }
-                    Err(error) => self.fail(error),
+                    Err(error) => self.fail(error.into()),
                 }
             }
             Err(error) => self.fail(error),
@@ -931,7 +939,7 @@ impl PlaybackController {
 
     fn tick(&mut self, cx: &mut Context<Self>) {
         if let Some(error) = self.engine.error() {
-            self.fail(error);
+            self.fail(error.into());
             self.publish(cx, PlaybackEvent::SnapshotChanged);
             return;
         }
@@ -1005,12 +1013,12 @@ impl PlaybackController {
         });
     }
 
-    fn fail(&mut self, error: String) {
+    fn fail(&mut self, error: PlaybackError) {
         self.cancel_preload();
         if self.engine.has_source() {
             self.state.position = self.engine.position().min(self.state.duration);
         }
-        log::warn!("{error}");
+        log::warn!("{}", error.message());
         self.state.error = Some(error);
         self.state.loading = false;
         self.state.is_playing = false;
@@ -1063,7 +1071,7 @@ mod tests {
         controller.state.position = Duration::from_secs(12);
         controller.pending_position = controller.state.position;
         controller.stop();
-        assert!(!controller.finish(3, Err("停止前的请求".into())));
+        assert!(!controller.finish(3, Err(PlaybackError::Other("停止前的请求".into()))));
         assert!(!controller.is_play_requested());
         assert!(!controller.state.loading);
         assert!(!controller.state.buffering);
@@ -1274,12 +1282,36 @@ mod tests {
         let mut controller = PlaybackController::for_test();
         controller.state.revision = 3;
         controller.state.loading = true;
-        assert!(!controller.finish(1, Err("旧请求失败".into())));
+        assert!(!controller.finish(1, Err(PlaybackError::Other("旧请求失败".into()))));
         assert!(controller.snapshot().loading);
         assert!(controller.snapshot().error.is_none());
-        assert!(controller.finish(3, Err("当前请求失败".into())));
+        assert!(controller.finish(3, Err(PlaybackError::Other("当前请求失败".into()))));
         assert!(!controller.snapshot().loading);
-        assert_eq!(controller.snapshot().error.as_deref(), Some("当前请求失败"));
+        assert_eq!(
+            controller
+                .snapshot()
+                .error
+                .as_ref()
+                .map(PlaybackError::message),
+            Some("当前请求失败")
+        );
+        assert_eq!(controller.snapshot().blocked_song_id(), None);
+    }
+
+    #[test]
+    fn official_playback_action_is_scoped_to_the_rejected_load() {
+        let mut controller = controller_with(&[1, 2], 2, PlayMode::Sequential);
+        controller.state.revision = 3;
+        let blocked = || Err(PlaybackError::ServiceBlocked("业务码 -460".into()));
+
+        assert!(!controller.finish(2, blocked()));
+        assert_eq!(controller.snapshot().blocked_song_id(), None);
+        assert!(controller.finish(3, blocked()));
+        assert_eq!(controller.snapshot().blocked_song_id(), Some(2));
+        assert!(!controller.is_play_requested());
+
+        controller.stop();
+        assert_eq!(controller.snapshot().blocked_song_id(), None);
     }
 
     #[test]
