@@ -32,7 +32,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     logging::init();
     log::info!("starting application");
     let assets = Assets::new()?;
-    let persistence = Persistence::at(std::path::PathBuf::from("target/playback-menu-check-9ecph4kx/test-data"));
+    let persistence = Persistence::new()?;
     // 登录凭据只来自本地保存的会话；没有就进登录窗扫码。
     let cookie = persistence.load_session().unwrap_or_else(|error| {
         log::warn!("读取登录凭据失败：{error}");
@@ -150,30 +150,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
         )
         .unwrap();
-
-        cx.spawn(async move |cx| {
-            cx.background_executor().timer(std::time::Duration::from_millis(1700)).await;
-            match window.update(cx, |_, window, cx| {
-                let bounds = window.viewport_size();
-                let position = point(bounds.width - px(235.), bounds.height - px(43.));
-                eprintln!("QA viewport {bounds:?}, click {position:?}");
-                window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers: Modifiers::default() }), cx);
-                window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: 1, first_mouse: false }), cx);
-            }) {
-                Ok(()) => eprintln!("QA injected mouse press"),
-                Err(error) => eprintln!("QA could not update window: {error}"),
-            }
-            for _ in 0..3 {
-                cx.background_executor().timer(std::time::Duration::from_millis(160)).await;
-                let _ = window.update(cx, |_, window, cx| {
-                    window.refresh();
-                    window.draw(cx).clear(cx);
-                    if let Some(tree) = window.debug_a11y_tree_json() {
-                        let _ = std::fs::write("target/playback-menu-check-9ecph4kx/a11y.json", tree);
-                    }
-                });
-            }
-        }).detach();
         let (playback, library) = desktop_handles.expect("open_window 会运行构建闭包");
         desktop::init(window, view, playback, library, cx);
         cx.spawn(async move |cx| {
