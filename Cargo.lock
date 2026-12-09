@@ -4597,7 +4597,6 @@ dependencies = [
  "hex",
  "image",
  "log",
- "md-5",
  "ncm-api-rs",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",

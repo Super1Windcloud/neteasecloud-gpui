@@ -120,7 +120,7 @@ impl MusicApi {
             Arc::new(reqwest_client::ReqwestClient::from(image_http))
         };
         Ok(Self {
-            client: ApiClient::new(cookie.clone())?,
+            client: ApiClient::new(cookie.clone()),
             cookie,
             session_generation: 0,
             runtime,
@@ -161,14 +161,24 @@ impl MusicApi {
         let response = tokio::time::timeout(Duration::from_secs(20), request)
             .await
             .map_err(|_| "网络请求超时，请稍后重试".to_string())?
-            .map_err(Self::request_error_message)?;
+            .map_err(|error| {
+                let code = match &error {
+                    NcmError::Api { code, .. } => Some(*code),
+                    _ => None,
+                };
+                RequestError {
+                    code,
+                    message: Self::request_error_message(error),
+                }
+            })?;
         let code = response.code();
-        if !(200..300).contains(&response.status) || code != Some(200) {
+        // SDK 会放行部分状态以便调用方读取业务结果。普通接口仍需业务码 200。
+        if code != Some(200) {
             let message = response.message().unwrap_or("音乐服务未返回错误说明");
-            let code_label = code
-                .map(|code| format!("，业务码 {code}"))
-                .unwrap_or_default();
-            let message = format!("{message}（HTTP {}{code_label}）", response.status);
+            let message = match code {
+                Some(code) => format!("{message}（业务码 {code}）"),
+                None => message.to_owned(),
+            };
             log::warn!("API 请求失败：{message}");
             return Err(RequestError { code, message });
         }

@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, time::Duration};
 
-use ncm_api_rs::{ApiResponse, Query};
+use ncm_api_rs::{ApiResponse, NcmError, Query};
 
 use crate::api::ApiClient;
 
@@ -61,7 +61,10 @@ pub async fn send_captcha(client: &ApiClient, phone: &str) -> Result<(), String>
     )
     .await
     .map_err(|_| "发送验证码超时".to_string())?
-    .map_err(|_| "发送验证码失败，请检查网络".to_string())?;
+    .map_err(|error| match error {
+        NcmError::Http(_) => "发送验证码失败，请检查网络".to_string(),
+        error => error.to_string(),
+    })?;
     parse_business_code(&response.body, "发送验证码失败，请重试")
 }
 
@@ -83,7 +86,10 @@ pub async fn phone_login(
     let response = tokio::time::timeout(Duration::from_secs(20), client.login_cellphone(&query))
         .await
         .map_err(|_| "登录请求超时".to_string())?
-        .map_err(|_| "登录请求失败，请检查网络".to_string())?;
+        .map_err(|error| match error {
+            NcmError::Http(_) => "登录请求失败，请检查网络".to_string(),
+            error => error.to_string(),
+        })?;
     if response.body["code"].as_i64() != Some(200) {
         return Err(business_message(
             &response.body,
@@ -141,7 +147,7 @@ fn parse_business_code(body: &serde_json::Value, fallback: &str) -> Result<(), S
 }
 
 fn parse_qr_status(response: ApiResponse) -> Result<QrStatus, String> {
-    // HTTP 状态与业务码独立；800–803 是扫码进度，必须读 body.code。
+    // SDK 将扫码进度归入成功响应，具体阶段仍由 body.code 表示。
     match response.body["code"].as_i64() {
         Some(800) => Ok(QrStatus::Expired),
         Some(801) => Ok(QrStatus::Waiting),
@@ -256,7 +262,7 @@ mod tests {
     #[ignore = "需要网络连接，只请求未授权二维码，不使用账号凭据"]
     fn qr_endpoint_returns_pending_login() {
         tokio::runtime::Runtime::new().unwrap().block_on(async {
-            let client = ApiClient::new(None).unwrap();
+            let client = ApiClient::new(None);
             let key = qr_key(&client).await.expect("获取二维码 key 失败");
             assert!(matches!(
                 qr_check(&client, &key).await.unwrap(),

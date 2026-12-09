@@ -45,13 +45,11 @@ async fn publish_request(
     let response = tokio::time::timeout(Duration::from_secs(20), request)
         .await
         .map_err(|_| "评论发布超时，请稍后再试".to_string())?
-        .map_err(|_| "评论发布失败，请检查网络连接".to_string())?;
-    if response.status != 200 {
-        return Err(format!(
-            "评论发布失败（状态 {}），请稍后再试",
-            response.status
-        ));
-    }
+        .map_err(|error| match error {
+            NcmError::Http(_) => "评论发布失败，请检查网络连接".to_string(),
+            NcmError::AuthRequired(_) => "请先登录后再发布评论".to_string(),
+            error => error.to_string(),
+        })?;
     match response.body["code"].as_i64() {
         Some(200) => Ok(response),
         // 301 = 需要登录。csrf 缺失或过期都会落到这里。

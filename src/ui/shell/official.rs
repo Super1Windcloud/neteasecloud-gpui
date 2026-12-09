@@ -17,6 +17,13 @@ const CLI_GUIDE: &str =
 
 pub(super) struct BackendChanged;
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum MusicMode {
+    Builtin,
+    CliPlayback,
+    Official,
+}
+
 pub(crate) struct OfficialPage {
     persistence: Persistence,
     preference: MusicBackendPreference,
@@ -93,8 +100,8 @@ impl OfficialPage {
             || (self.preference.official_enabled && self.login.value() != Some(&LoginStatus::Ready))
     }
 
-    pub(super) fn cli_path(&self) -> &str {
-        &self.preference.cli_path
+    pub(super) fn relay_path(&self) -> Option<&str> {
+        self.preference.relay_path()
     }
 
     pub(super) fn toggle_settings(&mut self, cx: &mut Context<Self>) {
@@ -142,25 +149,26 @@ impl OfficialPage {
         );
     }
 
-    fn switch_backend(&mut self, cx: &mut Context<Self>) {
+    fn switch_backend(&mut self, mode: MusicMode, cx: &mut Context<Self>) {
         if self.switching || self.control.is_loading() {
             return;
         }
-        let enabling = !self.preference.official_enabled;
-        let path = if enabling {
+        let uses_cli = mode != MusicMode::Builtin;
+        let path = if uses_cli {
             self.cli_path.read(cx).value().trim().to_owned()
         } else {
             self.preference.cli_path.clone()
         };
         let next = MusicBackendPreference {
-            official_enabled: enabling,
+            official_enabled: mode == MusicMode::Official,
+            cli_playback: mode == MusicMode::CliPlayback,
             cli_path: path,
         };
         let persistence = self.persistence.clone();
         self.switching = true;
         self.settings_message = None;
         let worker = MusicApi::global(cx).runtime.spawn(async move {
-            if enabling {
+            if uses_cli {
                 let status = OfficialCli::new(&next.cli_path)?.login_status().await?;
                 if status != LoginStatus::Ready {
                     return Err(status.label().to_owned());
@@ -269,6 +277,13 @@ impl OfficialPage {
     fn settings(&self, colors: ColorTokens, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = self.switching || self.login.is_loading() || self.authorization.is_loading();
         let active = self.preference.official_enabled;
+        let mode = if active {
+            MusicMode::Official
+        } else if self.preference.relay_path().is_some() {
+            MusicMode::CliPlayback
+        } else {
+            MusicMode::Builtin
+        };
         let login_status = self.login.value().copied();
         let manual_setup = !OfficialCli::has_embedded_credentials()
             || login_status == Some(LoginStatus::NeedsConfiguration);
@@ -292,13 +307,6 @@ impl OfficialPage {
                 .or_else(|| login_status.map(LoginStatus::label))
                 .unwrap_or("")
         };
-        let switch_label = if self.switching {
-            "切换中…"
-        } else if active {
-            "切回内置模式"
-        } else {
-            "启用官方模式"
-        };
         div()
             .id("music-backend-settings")
             .size_full()
@@ -321,10 +329,10 @@ impl OfficialPage {
                         div()
                             .text_sm()
                             .text_color(colors.secondary_foreground)
-                            .child(if active {
-                                "当前使用网易云官方 CLI"
-                            } else {
-                                "内置曲库 · ncm-cli 播放"
+                            .child(match mode {
+                                MusicMode::Builtin => "当前使用 ncm-api-rs 与内置播放器",
+                                MusicMode::CliPlayback => "当前使用内置曲库与官方 CLI 播放",
+                                MusicMode::Official => "当前使用网易云官方 CLI",
                             }),
                     )
                     .child(div().text_sm().child(
@@ -386,14 +394,21 @@ impl OfficialPage {
                                         ),
                                 )
                             })
-                            .child(
-                                button("ncm-cli-toggle", switch_label, colors)
-                                    .bg(colors.primary)
-                                    .text_color(colors.primary_foreground)
-                                    .disabled(busy || self.control.is_loading())
-                                    .on_click(
-                                        cx.listener(|page, _, _, cx| page.switch_backend(cx)),
-                                    ),
+                            .children(
+                                [
+                                    ("ncm-sdk-mode", "使用内置模式", MusicMode::Builtin),
+                                    ("ncm-cli-relay", "仅用 CLI 播放", MusicMode::CliPlayback),
+                                    ("ncm-cli-toggle", "启用官方模式", MusicMode::Official),
+                                ]
+                                .into_iter()
+                                .filter(|(_, _, target)| *target != mode)
+                                .map(|(id, label, target)| {
+                                    button(id, label, colors)
+                                        .disabled(busy || self.control.is_loading())
+                                        .on_click(cx.listener(move |page, _, _, cx| {
+                                            page.switch_backend(target, cx)
+                                        }))
+                                }),
                             ),
                     )
                     .child(

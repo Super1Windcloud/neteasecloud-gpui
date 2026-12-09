@@ -95,7 +95,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     PlaybackController::new(
                         window,
                         persistence.clone(),
-                        &music_backend.cli_path,
+                        music_backend.relay_path(),
                         cx,
                     )
                 });

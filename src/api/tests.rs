@@ -5,7 +5,7 @@ use crate::models::{CommentResource, CreativeTarget, MessageItem, PLAYLIST_BLOCK
 use futures::AsyncReadExt;
 use gpui::http_client::HttpClient;
 
-/// 本地 HTTP 服务覆盖 API 响应和三个直连客户端。
+/// 本地 HTTP 服务用于对照 SDK 和资源客户端的请求。
 async fn local_api_server(
     http_status: u16,
     body: serde_json::Value,
@@ -53,7 +53,6 @@ async fn local_api_reply(
 ) -> Result<ApiResponse, NcmError> {
     let (domain, server) = local_api_server(http_status, body).await;
     let result = ApiClient::new(None)
-        .unwrap()
         .song_url_v1(&Query {
             domain: Some(domain),
             ..Query::new().param("id", "1").param("level", "lossless")
@@ -67,84 +66,93 @@ async fn local_api_reply(
     assert_eq!(path, "/api/song/enhance/player/url/v1");
     assert_eq!(data["ids"], "[1]");
     assert_eq!(data["level"], "lossless");
-    assert_eq!(data["encodeType"], "mp3");
-    assert_eq!(data["trialMode"], -1);
+    assert_eq!(data["encodeType"], "flac");
+    assert!(data.get("trialMode").is_none());
     result
 }
 
 #[tokio::test]
-async fn api_risk_response_preserves_http_status_body_cookie_and_message() {
+async fn api_risk_response_uses_the_sdk_error_without_inventing_a_business_code() {
     for code in [serde_json::json!(-460), serde_json::json!("-460")] {
         let body = serde_json::json!({
             "code": code,
             "msg": "",
             "message": "检测到您的网络环境存在风险，请稍后再试"
         });
-        let response = local_api_reply(200, body.clone()).await.unwrap();
-        assert_eq!(response.status, 200);
-        assert_eq!(response.body, body);
-        assert_eq!(response.code(), Some(-460));
-        assert_eq!(
-            response.cookie,
-            ["fixture=preserved; Path=/", "second=value"]
-        );
-        let error = MusicApi::request_with_code(std::future::ready(Ok(response)))
+        let result = local_api_reply(200, body).await;
+        assert!(matches!(&result, Err(NcmError::InvalidParam(message)) if message.is_empty()));
+        let error = MusicApi::request_with_code(std::future::ready(result))
             .await
             .unwrap_err();
-        assert_eq!(error.code, Some(-460));
+        assert_eq!(error.code, None);
         assert_eq!(
             error.message,
-            "检测到您的网络环境存在风险，请稍后再试（HTTP 200，业务码 -460）"
+            NcmError::InvalidParam(String::new()).to_string()
         );
     }
 }
 
 #[tokio::test]
-async fn api_http_errors_and_business_errors_keep_original_messages() {
-    for (http_status, code) in [(200, 301), (429, 503), (502, 502), (403, 200)] {
-        let body = serde_json::json!({"code": code, "msg": "服务端原始说明"});
-        let response = local_api_reply(http_status, body.clone()).await.unwrap();
-        assert_eq!(response.status, i64::from(http_status));
-        assert_eq!(response.body, body);
-        assert_eq!(
-            MusicApi::request(std::future::ready(Ok(response)))
-                .await
-                .unwrap_err(),
-            format!("服务端原始说明（HTTP {http_status}，业务码 {code}）")
-        );
-    }
-    let response = local_api_reply(503, serde_json::json!("Service Unavailable"))
-        .await
-        .unwrap();
+async fn api_preserves_sdk_errors_and_checks_unsuccessful_business_results() {
+    let auth = local_api_reply(200, serde_json::json!({"code": 301, "msg": "请先登录"})).await;
+    assert!(matches!(&auth, Err(NcmError::AuthRequired(message)) if message == "请先登录"));
     assert_eq!(
-        MusicApi::request(std::future::ready(Ok(response)))
+        MusicApi::request(std::future::ready(auth))
             .await
             .unwrap_err(),
-        "Service Unavailable（HTTP 503）"
+        "Authentication required: 请先登录"
+    );
+
+    let failure = local_api_reply(
+        429,
+        serde_json::json!({"code": 502, "msg": "服务端原始说明"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(failure.status, 200);
+    assert_eq!(
+        MusicApi::request(std::future::ready(Ok(failure)))
+            .await
+            .unwrap_err(),
+        "服务端原始说明（业务码 502）"
     );
 }
 
 #[tokio::test]
-async fn api_success_and_qr_progress_keep_http_status_separate() {
+async fn api_success_and_qr_progress_use_sdk_status() {
     for code in [serde_json::json!(200), serde_json::json!("200")] {
         let result = local_api_reply(200, serde_json::json!({"code": code, "data": []})).await;
-        assert!(MusicApi::request(std::future::ready(result)).await.is_ok());
+        let response = MusicApi::request(std::future::ready(result)).await.unwrap();
+        assert_eq!(
+            response.cookie,
+            ["fixture=preserved; Path=/", "second=value"]
+        );
     }
-    for code in [201, 302, 400, 502, 800, 801, 802, 803, -460, 700] {
-        let response = local_api_reply(200, serde_json::json!({"code": code}))
+    for code in [800, 801, 802, 803] {
+        let (domain, server) = local_api_server(200, serde_json::json!({"code": code})).await;
+        let response = ApiClient::new(None)
+            .login_qr_check(&Query {
+                domain: Some(domain),
+                ..Query::new()
+            })
             .await
             .unwrap();
+        assert!(
+            server
+                .await
+                .unwrap()
+                .starts_with("POST /eapi/login/qrcode/client/login HTTP/1.1\r\n")
+        );
         assert_eq!(response.status, 200);
         assert_eq!(response.code(), Some(code));
     }
 }
 
 #[tokio::test]
-async fn cellphone_login_preserves_error_body_and_http_status() {
+async fn cellphone_login_uses_sdk_response_for_rejected_captcha() {
     let body = serde_json::json!({"code": 502, "message": "原始登录错误", "trace": "preserve"});
     let (domain, server) = local_api_server(401, body.clone()).await;
     let response = ApiClient::new(None)
-        .unwrap()
         .login_cellphone(&Query {
             domain: Some(domain),
             ..Query::new()
@@ -155,12 +163,12 @@ async fn cellphone_login_preserves_error_body_and_http_status() {
         .unwrap();
     let request = server.await.unwrap();
     assert!(request.starts_with("POST /weapi/w/login/cellphone HTTP/1.1\r\n"));
-    assert_eq!(response.status, 401);
+    assert_eq!(response.status, 200);
     assert_eq!(response.body, body);
 }
 
 #[tokio::test]
-async fn desktop_compatibility_endpoints_preserve_business_failure() {
+async fn desktop_compatibility_endpoints_use_sdk_errors() {
     for (endpoint, path) in [
         "/weapi/pc/page/rcmd/resource/show",
         "/weapi/pc/personal/page/playlist/rcmd",
@@ -170,9 +178,9 @@ async fn desktop_compatibility_endpoints_preserve_business_failure() {
     .into_iter()
     .enumerate()
     {
-        let body = serde_json::json!({"code": -460, "message": "保留中途失败的原文"});
-        let (domain, server) = local_api_server(200, body.clone()).await;
-        let client = ApiClient::new(None).unwrap();
+        let body = serde_json::json!({"code": 503, "msg": "服务暂不可用"});
+        let (domain, server) = local_api_server(200, body).await;
+        let client = ApiClient::new(None);
         let query = Query {
             domain: Some(domain),
             ..Query::new()
@@ -182,32 +190,28 @@ async fn desktop_compatibility_endpoints_preserve_business_failure() {
             1 => client.personal_page_playlist_rcmd(&query).await,
             2 => client.customize_block_page(&query).await,
             _ => client.msg_count_clear(&query).await,
-        }
-        .unwrap();
+        };
         let request = server.await.unwrap();
         assert!(request.starts_with(&format!("POST {path} HTTP/1.1\r\n")));
-        assert_eq!(response.status, 200);
-        assert_eq!(response.body, body);
+        assert!(
+            matches!(response, Err(NcmError::RateLimited(message)) if message == "服务暂不可用")
+        );
     }
 }
 
 #[test]
-fn cellphone_login_credentials_use_mutually_exclusive_fields() {
-    use super::endpoints::cellphone_payload;
-
-    let password = Query::new().param("password", "password");
-    let payload = cellphone_payload(&password);
-    assert_eq!(payload["password"], "5f4dcc3b5aa765d61d8327deb882cf99");
+fn captcha_payload_does_not_send_a_password_field() {
+    let query = Query::new()
+        .param("password", "unused")
+        .param("captcha", "012345");
+    let payload = super::endpoints::captcha_payload(&query, "012345");
     assert_eq!(payload["rememberLogin"], "true");
-    assert!(payload.get("captcha").is_none());
-
-    let payload = cellphone_payload(&password.param("captcha", "012345"));
     assert_eq!(payload["captcha"], "012345");
     assert!(payload.get("password").is_none());
 }
 
 #[test]
-fn direct_http_clients_ignore_proxy_environment() {
+fn resource_clients_ignore_proxy_environment_and_sdk_uses_it() {
     const CHILD: &str = "NETEASE_DIRECT_HTTP_TEST_CHILD";
     if std::env::var_os(CHILD).is_none() {
         // 子进程单独设置代理，避免修改并行测试共用的进程环境。
@@ -217,7 +221,7 @@ fn direct_http_clients_ignore_proxy_environment() {
         let mut command = std::process::Command::new(std::env::current_exe().unwrap());
         command.args([
             "--exact",
-            "api::tests::direct_http_clients_ignore_proxy_environment",
+            "api::tests::resource_clients_ignore_proxy_environment_and_sdk_uses_it",
             "--nocapture",
         ]);
         command.env(CHILD, "1");
@@ -268,18 +272,16 @@ fn direct_http_clients_ignore_proxy_environment() {
         assert_eq!(response.status(), 200);
         server.await.unwrap();
 
-        let (domain, server) = local_api_server(200, body.clone()).await;
-        let response = api
+        let (domain, server) = local_api_server(200, body).await;
+        let result = api
             .client
             .user_account(&Query {
                 domain: Some(domain),
                 ..Query::new()
             })
-            .await
-            .unwrap();
-        assert_eq!(response.status, 200);
-        assert_eq!(response.body, body);
-        server.await.unwrap();
+            .await;
+        server.abort();
+        assert!(matches!(result, Err(NcmError::Http(_))));
     });
 }
 
@@ -492,7 +494,7 @@ fn radar_playlists_can_parse_real_results() {
 fn featured_activities_can_parse_real_results() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let activities = runtime
-        .block_on(MusicApi::featured_activities(ApiClient::new(None).unwrap()))
+        .block_on(MusicApi::featured_activities(ApiClient::new(None)))
         .expect("精选活动失败");
     assert!(!activities.is_empty());
     for activity in &activities {
@@ -506,7 +508,7 @@ fn featured_activities_can_parse_real_results() {
 fn homepage_blocks_can_parse_real_results() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let blocks = runtime
-        .block_on(MusicApi::homepage_blocks(ApiClient::new(None).unwrap()))
+        .block_on(MusicApi::homepage_blocks(ApiClient::new(None)))
         .expect("首页区块失败");
     assert!(!blocks.is_empty());
     let card_block = blocks

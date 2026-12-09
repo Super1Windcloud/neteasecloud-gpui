@@ -38,9 +38,11 @@ impl PlaybackController {
         self.relay.as_ref().is_some_and(|relay| relay.has_track)
     }
 
-    pub(crate) fn set_cli_path(&mut self, path: &str) {
-        if let Some(relay) = &mut self.relay {
+    pub(crate) fn set_cli_relay(&mut self, path: Option<&str>) {
+        if let (Some(relay), Some(path)) = (&mut self.relay, path) {
             relay.cli = OfficialCli::new(path);
+        } else {
+            self.relay = path.map(CliRelay::new);
         }
     }
 

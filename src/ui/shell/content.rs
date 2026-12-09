@@ -220,16 +220,19 @@ impl MainContent {
                     if let Some(handle) = this.login_window.take() {
                         let _ = handle.update(cx, |_, window, _| window.remove_window());
                     }
-                    this.playback
-                        .update(cx, PlaybackController::suspend_for_official);
+                    this.playback.update(cx, |playback, cx| {
+                        playback.suspend_for_official(cx);
+                        playback.set_cli_relay(None);
+                    });
                 } else {
                     this.user_profile
                         .update(cx, AccountState::restore_legacy_session);
                     let account = this.user_profile.read(cx);
                     let known_user = (!account.loading).then_some(account.profile.user_id);
-                    let cli_path = official.read(cx).cli_path().to_owned();
+                    let relay_path = official.read(cx).relay_path().map(str::to_owned);
                     this.playback.update(cx, |playback, cx| {
-                        playback.set_cli_path(&cli_path);
+                        playback.suspend_for_official(cx);
+                        playback.set_cli_relay(relay_path.as_deref());
                         if let Some(user_id) = known_user {
                             playback.validate_heart_account(user_id, cx);
                         }

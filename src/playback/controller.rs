@@ -134,11 +134,11 @@ impl PlaybackController {
     pub fn new(
         window: &Window,
         persistence: Persistence,
-        cli_path: &str,
+        cli_relay_path: Option<&str>,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut this = Self::with_persistence(persistence);
-        this.relay = Some(CliRelay::new(cli_path));
+        this.relay = cli_relay_path.map(CliRelay::new);
         if let Some(cache) = this.persistence.load_playback() {
             let position = cache.position;
             this.restore_list(cache);
@@ -147,13 +147,9 @@ impl PlaybackController {
                 this.load_song(song, position, false, cx);
             }
         }
-        // 播放中继由 CLI 的实际播放器向系统发布媒体会话。
-        let media = (!this.uses_cli_playback()).then(|| {
-            let covers = Arc::new(CoverArtCache::new(this.persistence.cover_cache_directory()));
-            SystemMedia::new(window, covers)
-        });
-        match media {
-            Some(Ok((media, mut events))) => {
+        let covers = Arc::new(CoverArtCache::new(this.persistence.cover_cache_directory()));
+        match SystemMedia::new(window, covers) {
+            Ok((media, mut events)) => {
                 this.system_media = Some(media);
                 // 原生回调只发送命令，Entity 的修改始终回到 GPUI 线程。
                 cx.spawn(async move |this, cx| {
@@ -168,6 +164,12 @@ impl PlaybackController {
                 })
                 .detach();
                 cx.observe_self(|this, cx| {
+                    if this.uses_cli_playback() || MusicApi::official_enabled(cx) {
+                        if let Some(media) = &mut this.system_media {
+                            media.clear();
+                        }
+                        return;
+                    }
                     if let Some(media) = &mut this.system_media
                         && let Err(error) = media.sync(&this.state, this.engine.has_source())
                     {
@@ -177,8 +179,7 @@ impl PlaybackController {
                 })
                 .detach();
             }
-            Some(Err(error)) => log::warn!("系统媒体控件初始化失败：{error}"),
-            None => {}
+            Err(error) => log::warn!("系统媒体控件初始化失败：{error}"),
         }
         cx.spawn(async move |this, cx| {
             loop {
@@ -195,7 +196,7 @@ impl PlaybackController {
     }
 
     fn handle_media_event(&mut self, event: MediaControlEvent, cx: &mut Context<Self>) {
-        if MusicApi::official_enabled(cx)
+        if (MusicApi::official_enabled(cx) || self.uses_cli_playback())
             && !matches!(event, MediaControlEvent::Raise | MediaControlEvent::Quit)
         {
             return;

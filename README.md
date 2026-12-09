@@ -37,7 +37,7 @@ For a personal build, copy [`.env.example`](.env.example) to `.env` in the repos
 
 For `cargo run`, prepare the bundled CLI once with `python3 scripts/package.py --prepare-cli`. An optional absolute CLI path can override the bundled copy.
 
-The built-in library uses its existing interfaces for browsing. When you play a song, GPUI uses the CLI to find the entry with the same song ID and hands playback to the player configured in the CLI. The external player owns audio output, position and quality. **Settings → Music API → Enable official mode** also switches browsing to the CLI.
+The built-in mode uses `ncm-api-rs` for browsing and playback URLs, with audio played by GPUI. In **Settings → Music API**, choose **CLI playback only** to keep the built-in library and hand audio to the player configured in the CLI. **Enable official mode** also switches browsing to the CLI.
 
 ## Build a distributable package
 
