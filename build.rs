@@ -1,5 +1,7 @@
 use std::{env, fs, path::PathBuf};
 
+use base64::{Engine, engine::general_purpose};
+
 fn main() {
     println!("cargo:rerun-if-changed=.env");
     println!("cargo:rerun-if-changed=packaging/windows.rc");
@@ -58,6 +60,11 @@ fn embed_official_credentials(root: &std::path::Path, output: &std::path::Path) 
     }
     let credentials = if app_id.is_empty() || private_key.is_empty() {
         "None".to_owned()
+    } else if !complete_private_key(private_key) {
+        println!(
+            "cargo:warning=.env 的 NETEASE_PRIVATE_KEY 不是完整的 Base64 私钥，请从开放平台使用复制按钮获取完整值"
+        );
+        "None".to_owned()
     } else {
         format!("Some(({app_id:?}, {private_key:?}))")
     };
@@ -73,4 +80,26 @@ fn embed_official_credentials(root: &std::path::Path, output: &std::path::Path) 
     file.open(output.join("official_credentials.rs"))
         .and_then(|mut file| file.write_all(credentials.as_bytes()))
         .expect("write compiled official CLI credentials");
+}
+
+fn complete_private_key(key: &str) -> bool {
+    let Ok(der) = general_purpose::STANDARD
+        .decode(key)
+        .or_else(|_| general_purpose::STANDARD_NO_PAD.decode(key))
+    else {
+        return false;
+    };
+    match der.as_slice() {
+        [0x30, length @ 1..=127, body @ ..] => body.len() == usize::from(*length),
+        [0x30, header @ 0x81..=0x84, rest @ ..] => {
+            let Some((length, body)) = rest.split_at_checked(usize::from(*header & 0x7f)) else {
+                return false;
+            };
+            let length = length
+                .iter()
+                .fold(0usize, |length, byte| (length << 8) | usize::from(*byte));
+            length > 0 && body.len() == length
+        }
+        _ => false,
+    }
 }

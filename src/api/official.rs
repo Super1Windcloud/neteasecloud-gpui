@@ -537,6 +537,29 @@ mod tests {
     }
 
     #[test]
+    fn cli_initialization_arguments_only_identify_the_credential_field() {
+        let mut command = Command::new("node");
+        let entry = Path::new("/path with space/dist/index.js");
+        node_cli_args(
+            &mut command,
+            entry,
+            Some(("privateKey", "NETEASE_PRIVATE_KEY")),
+        );
+        let arguments: Vec<_> = command.as_std().get_args().collect();
+        assert_eq!(
+            arguments,
+            [
+                OsStr::new("-e"),
+                OsStr::new(CONFIGURE_FROM_ENV),
+                OsStr::new("--"),
+                entry.as_os_str(),
+                OsStr::new("privateKey"),
+                OsStr::new("NETEASE_PRIVATE_KEY"),
+            ]
+        );
+    }
+
+    #[test]
     fn official_playback_requires_a_playable_song_and_both_ids() {
         let response = json!({"success": true, "data": {"records": [
             {"id": "1CE4E2A5D6869390649E6FF192436A5F", "originalId": "731", "name": "单曲", "artists": [{"name": "艺人"}]},
@@ -591,6 +614,10 @@ if [ "$1" = login ]; then
     printf '%s\n' '{"success":true}'
     exit
 fi
+if [ "$1" = credential-probe ]; then
+    [ "$#" -eq 1 ] && [ "$NETEASE_APP_ID" = fixture-app-id ] && [ "$NETEASE_PRIVATE_KEY" = fixture-private-key ]
+    exit $?
+fi
 if [ "$3" = search ] && [ "$6" = '中 文 ; $HOME' ]; then
     printf '%s\n' 'CLI startup info' '{"success":true,"data":{"songs":[]}}'
     exit
@@ -601,6 +628,14 @@ printf '%s\n' '{"success":false,"message":"请求总量超限"}'
         .unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
         let cli = OfficialCli::new(path.to_str().unwrap()).unwrap();
+        let output = run_cli(
+            cli.command(None).unwrap(),
+            &["credential-probe"],
+            Some(("fixture-app-id", "fixture-private-key")),
+        )
+        .await
+        .unwrap();
+        assert!(output.status.success());
         assert!(cli.login_status().await.unwrap() == LoginStatus::Ready);
         assert!(
             cli.search(Kind::Song, "中 文 ; $HOME")
