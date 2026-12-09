@@ -99,7 +99,9 @@ impl ApiClient {
         let mut data = json!({
             "ids": format!("[{}]", id),
             "level": level,
-            "encodeType": "flac"
+            // macOS 客户端默认使用 MP3 编码偏好，音质仍由 level 指定。
+            "encodeType": "mp3",
+            "trialMode": -1
         });
         if level == "sky" {
             data["immerseType"] = json!("c51");

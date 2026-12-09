@@ -67,6 +67,8 @@ async fn local_api_reply(
     assert_eq!(path, "/api/song/enhance/player/url/v1");
     assert_eq!(data["ids"], "[1]");
     assert_eq!(data["level"], "lossless");
+    assert_eq!(data["encodeType"], "mp3");
+    assert_eq!(data["trialMode"], -1);
     result
 }
 
