@@ -13,8 +13,8 @@ gpui-kit = { version = "=0.12.0", default-features = false, features = [
     "gpui-fast",
     "x11",
 ] }
-# 固定 fork 提交，保留验证码登录修复及现有 API 契约。
-ncm-api-rs = { git = "https://github.com/AMagicPear/ncm-api-rs.git", rev = "9f107048bfe4c33f2a3f90a70dc4418191d4f2b1" }
+# 跟踪 fork 的默认分支，实际构建提交由 Cargo.lock 记录。
+ncm-api-rs = { git = "https://github.com/AMagicPear/ncm-api-rs.git" }
 tokio = { version = "1", features = ["full"] }
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }

@@ -3555,7 +3555,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.62.2",
+ "windows-core 0.57.0",
 ]
 
 [[package]]
@@ -4542,7 +4542,7 @@ dependencies = [
 [[package]]
 name = "ncm-api-rs"
 version = "0.1.0"
-source = "git+https://github.com/AMagicPear/ncm-api-rs.git?rev=9f107048bfe4c33f2a3f90a70dc4418191d4f2b1#9f107048bfe4c33f2a3f90a70dc4418191d4f2b1"
+source = "git+https://github.com/AMagicPear/ncm-api-rs.git#9f107048bfe4c33f2a3f90a70dc4418191d4f2b1"
 dependencies = [
  "aes",
  "base64 0.23.1",
@@ -8660,7 +8660,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.48.0",
 ]
 
 [[package]]
