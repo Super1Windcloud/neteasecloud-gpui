@@ -91,8 +91,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let toast = cx.new(|_| Toast::new());
                 cx.set_global(ToastHandle(toast));
                 desktop::configure_window(window, cx);
-                let playback =
-                    cx.new(|cx| PlaybackController::new(window, persistence.clone(), cx));
+                let playback = cx.new(|cx| {
+                    PlaybackController::new(
+                        window,
+                        persistence.clone(),
+                        &music_backend.cli_path,
+                        cx,
+                    )
+                });
                 let user_profile =
                     cx.new(|cx| AccountState::new(persistence.clone(), has_session, cx));
                 let library = cx.new(|cx| MusicLibrary::new(user_profile.clone(), cx));

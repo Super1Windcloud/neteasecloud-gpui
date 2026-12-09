@@ -31,13 +31,13 @@ The default Cargo `dev` profile keeps incremental compilation and debug assertio
 
 ## Use the official NetEase Cloud Music CLI
 
-Packaged releases include the official CLI and Node.js. New installations default to the official CLI mode and open its settings when CLI authorization is needed. Select **Copy setup command**, paste it into a terminal, and enter your Open Platform AppID and private key. Choose an available player, then return to GPUI to check the login and scan the QR code if prompted. [Official CLI and authorization guide](https://developer.music.163.com/st/developer/document?docId=2327e302009c437eb02af48f63d6e514)
+Packaged releases include the official CLI and Node.js. New installations open the built-in GPUI library. To configure the CLI, open **Settings → Music API → Copy setup command**, paste it into a terminal, and enter your Open Platform AppID and private key. Choose an available player, then return to GPUI to check the login and scan the QR code if prompted. [Official CLI and authorization guide](https://developer.music.163.com/st/developer/document?docId=2327e302009c437eb02af48f63d6e514)
 
 For a personal build, copy [`.env.example`](.env.example) to `.env` in the repository root and paste the AppID and complete, single-line PrivateKey. Rebuild with `cargo build --locked` or the packaging script. The bundled CLI uses the compiled application credentials, so the setup screen can go directly to account sign-in. Anyone who receives that binary can extract its private key. Use credential-free builds for distribution.
 
 For `cargo run`, prepare the bundled CLI once with `python3 scripts/package.py --prepare-cli`. An optional absolute CLI path can override the bundled copy.
 
-Official mode uses `ncm-cli` for song and playlist search, daily recommendations, your playlists, and playback controls. Audio plays in the player configured in the CLI. Use **Settings** to return to the GPUI library and local player.
+The built-in library uses its existing interfaces for browsing. When you play a song, GPUI uses the CLI to find the entry with the same song ID and hands playback to the player configured in the CLI. The external player owns audio output, position and quality. **Settings → Music API → Enable official mode** also switches browsing to the CLI.
 
 ## Build a distributable package
 

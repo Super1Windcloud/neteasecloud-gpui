@@ -93,6 +93,10 @@ impl OfficialPage {
             || (self.preference.official_enabled && self.login.value() != Some(&LoginStatus::Ready))
     }
 
+    pub(super) fn cli_path(&self) -> &str {
+        &self.preference.cli_path
+    }
+
     pub(super) fn toggle_settings(&mut self, cx: &mut Context<Self>) {
         self.settings_open = !self.settings_open;
         if self.settings_open && !self.login.is_loading() && self.login.value().is_none() {
@@ -320,7 +324,7 @@ impl OfficialPage {
                             .child(if active {
                                 "当前使用网易云官方 CLI"
                             } else {
-                                "当前使用 ncm-api-rs"
+                                "内置曲库 · ncm-cli 播放"
                             }),
                     )
                     .child(div().text_sm().child(

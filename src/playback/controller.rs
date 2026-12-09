@@ -1,5 +1,7 @@
 mod heart;
+mod relay;
 pub(crate) use heart::HeartSession;
+use relay::{CliRelay, RelayCommand};
 
 use super::{
     PlaybackError, PlaybackEvent, PlaybackSnapshot,
@@ -45,6 +47,7 @@ pub struct PlaybackController {
     heart_waiting: bool,
     heart_continue: bool,
     engine: PlayerEngine,
+    relay: Option<CliRelay>,
     /// 当前播放列表。它是一份自己的顺序，和任何页面上的歌单互不影响：
     /// 换来源、洗牌、插入歌曲都只改这里，页面歌单的排序或过滤不会带走播放。
     queue: Vec<Song>,
@@ -93,6 +96,7 @@ impl PlaybackController {
             heart_waiting: false,
             heart_continue: false,
             engine: PlayerEngine::default(),
+            relay: None,
             queue: Vec::new(),
             queue_order: Vec::new(),
             queue_cursor: None,
@@ -127,8 +131,14 @@ impl PlaybackController {
         cx.emit(event);
     }
 
-    pub fn new(window: &Window, persistence: Persistence, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        window: &Window,
+        persistence: Persistence,
+        cli_path: &str,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut this = Self::with_persistence(persistence);
+        this.relay = Some(CliRelay::new(cli_path));
         if let Some(cache) = this.persistence.load_playback() {
             let position = cache.position;
             this.restore_list(cache);
@@ -137,9 +147,13 @@ impl PlaybackController {
                 this.load_song(song, position, false, cx);
             }
         }
-        let covers = Arc::new(CoverArtCache::new(this.persistence.cover_cache_directory()));
-        match SystemMedia::new(window, covers) {
-            Ok((media, mut events)) => {
+        // 播放中继由 CLI 的实际播放器向系统发布媒体会话。
+        let media = (!this.uses_cli_playback()).then(|| {
+            let covers = Arc::new(CoverArtCache::new(this.persistence.cover_cache_directory()));
+            SystemMedia::new(window, covers)
+        });
+        match media {
+            Some(Ok((media, mut events))) => {
                 this.system_media = Some(media);
                 // 原生回调只发送命令，Entity 的修改始终回到 GPUI 线程。
                 cx.spawn(async move |this, cx| {
@@ -163,7 +177,8 @@ impl PlaybackController {
                 })
                 .detach();
             }
-            Err(error) => log::warn!("系统媒体控件初始化失败：{error}"),
+            Some(Err(error)) => log::warn!("系统媒体控件初始化失败：{error}"),
+            None => {}
         }
         cx.spawn(async move |this, cx| {
             loop {
@@ -192,6 +207,7 @@ impl PlaybackController {
             MediaControlEvent::Previous => self.previous(cx),
             MediaControlEvent::Next => self.next(cx),
             MediaControlEvent::Stop => {
+                self.stop_cli_playback(cx);
                 self.stop();
                 self.publish(cx, PlaybackEvent::SnapshotChanged);
             }
@@ -251,6 +267,7 @@ impl PlaybackController {
             self.state.position
         };
         self.cancel_heart_request();
+        self.stop_cli_playback(cx);
         self.stop_audio();
         self.state.position = position;
         self.save_cache();
@@ -352,7 +369,7 @@ impl PlaybackController {
             .current_song
             .as_ref()
             .is_some_and(|current| current.id == song_id)
-            && (self.state.loading || self.engine.has_source())
+            && (self.state.loading || self.engine.has_source() || self.cli_has_track())
         {
             self.resume(cx);
         } else {
@@ -624,6 +641,7 @@ impl PlaybackController {
             self.publish(cx, PlaybackEvent::SnapshotChanged);
             return;
         }
+        self.stop_cli_playback(cx);
         self.stop();
         self.queue.clear();
         self.queue_order.clear();
@@ -658,6 +676,7 @@ impl PlaybackController {
     }
 
     fn load_song(&mut self, song: Song, position: Duration, play: bool, cx: &mut Context<Self>) {
+        self.stop_cli_playback(cx);
         self.state.revision = self.state.revision.wrapping_add(1);
         let load_revision = self.state.revision;
         self.pending_position = position;
@@ -677,6 +696,16 @@ impl PlaybackController {
             return;
         }
         self.play_when_ready = play;
+        if self.relay.is_some() {
+            self.cancel_preload();
+            if play {
+                self.state.loading = true;
+                self.dispatch_cli(RelayCommand::Play(Box::new(song)), cx);
+            }
+            self.save_cache();
+            self.publish(cx, PlaybackEvent::SnapshotChanged);
+            return;
+        }
         self.state.loading = true;
         let request = if let Some(preload) = self.preload.take() {
             if preload.song.id == song.id && preload.quality == self.state.quality {
@@ -752,6 +781,10 @@ impl PlaybackController {
 
     pub fn pause(&mut self, cx: &mut Context<Self>) {
         self.heart_waiting = false;
+        if self.relay.is_some() {
+            self.request_cli_play_state(false, cx);
+            return;
+        }
         self.play_when_ready = false;
         self.engine.pause();
         if self.engine.has_source() {
@@ -765,6 +798,10 @@ impl PlaybackController {
 
     pub fn resume(&mut self, cx: &mut Context<Self>) {
         if MusicApi::official_enabled(cx) {
+            return;
+        }
+        if self.relay.is_some() {
+            self.request_cli_play_state(true, cx);
             return;
         }
         if self.state.heart_loading && !self.heart_active() && !self.heart_continue {
@@ -978,6 +1015,9 @@ impl PlaybackController {
     }
 
     fn tick(&mut self, cx: &mut Context<Self>) {
+        if self.relay.is_some() {
+            return;
+        }
         if let Some(error) = self.engine.error() {
             self.fail(error.into());
             self.publish(cx, PlaybackEvent::SnapshotChanged);

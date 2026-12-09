@@ -214,29 +214,32 @@ impl MainContent {
             }
             cx.notify();
         });
-        let backend_subscription = cx.subscribe(&official, |this, _, _: &BackendChanged, cx| {
-            if MusicApi::official_enabled(cx) {
-                if let Some(handle) = this.login_window.take() {
-                    let _ = handle.update(cx, |_, window, _| window.remove_window());
-                }
-                this.playback
-                    .update(cx, PlaybackController::suspend_for_official);
-            } else {
-                this.user_profile
-                    .update(cx, AccountState::restore_legacy_session);
-                let account = this.user_profile.read(cx);
-                let known_user = (!account.loading).then_some(account.profile.user_id);
-                this.playback.update(cx, |playback, cx| {
-                    if let Some(user_id) = known_user {
-                        playback.validate_heart_account(user_id, cx);
+        let backend_subscription =
+            cx.subscribe(&official, |this, official, _: &BackendChanged, cx| {
+                if MusicApi::official_enabled(cx) {
+                    if let Some(handle) = this.login_window.take() {
+                        let _ = handle.update(cx, |_, window, _| window.remove_window());
                     }
-                    playback.restore_after_official(cx);
-                });
-                this.revalidate(this.active_page, cx);
-            }
-            cx.emit(ContentLayoutChanged);
-            cx.notify();
-        });
+                    this.playback
+                        .update(cx, PlaybackController::suspend_for_official);
+                } else {
+                    this.user_profile
+                        .update(cx, AccountState::restore_legacy_session);
+                    let account = this.user_profile.read(cx);
+                    let known_user = (!account.loading).then_some(account.profile.user_id);
+                    let cli_path = official.read(cx).cli_path().to_owned();
+                    this.playback.update(cx, |playback, cx| {
+                        playback.set_cli_path(&cli_path);
+                        if let Some(user_id) = known_user {
+                            playback.validate_heart_account(user_id, cx);
+                        }
+                        playback.restore_after_official(cx);
+                    });
+                    this.revalidate(this.active_page, cx);
+                }
+                cx.emit(ContentLayoutChanged);
+                cx.notify();
+            });
 
         Self {
             active_page: ContentPage::Recommend,

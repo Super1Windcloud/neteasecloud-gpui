@@ -424,7 +424,9 @@ impl Render for PlayerBar {
         };
         let liked = song_id.is_some_and(|song_id| self.library.read(cx).is_liked(song_id));
         let counts = self.song_counts.read(cx).counts();
-        let snapshot = self.playback.read(cx).snapshot();
+        let playback = self.playback.read(cx);
+        let cli_playback = playback.uses_cli_playback();
+        let snapshot = playback.snapshot();
         let blocked_song_id = snapshot.blocked_song_id();
         let mode = snapshot.mode;
         // 心动模式生效后模式本身就是那一档；还在加载时队列尚未换上，
@@ -818,12 +820,17 @@ impl Render for PlayerBar {
                             .justify_end()
                             .gap(px(18.))
                             .text_color(colors.muted_foreground)
-                            .child(self.quality_popover(
-                                selected_quality,
-                                quality_label,
-                                colors,
-                                cx,
-                            ))
+                            .when(cli_playback, |tools| {
+                                tools.child(div().text_sm().child("CLI 播放"))
+                            })
+                            .when(!cli_playback, |tools| {
+                                tools.child(self.quality_popover(
+                                    selected_quality,
+                                    quality_label,
+                                    colors,
+                                    cx,
+                                ))
+                            })
                             .child(
                                 hover_icon(
                                     "player-collect-button",
@@ -833,8 +840,7 @@ impl Render for PlayerBar {
                                     colors.muted_foreground,
                                     colors,
                                 )
-                                // 右侧第二个图标就是收藏入口：弹出「收藏到歌单」弹窗。
-                                // 收藏的是当前这首，所以要从播放快照里取——弹窗不认识播放器。
+                                // 收藏的是当前这首，所以要从播放快照里取。
                                 .on_click(cx.listener(
                                     |this, _, window, cx| {
                                         cx.stop_propagation();
@@ -847,16 +853,17 @@ impl Render for PlayerBar {
                                     },
                                 )),
                             )
-                            .child(
-                                // 音量是独立控件（还带自己的 hover 气泡），整栏可点之后必须由
-                                // 这里吞掉按下，否则点音量图标会顺带收起歌词页。
-                                div()
-                                    .flex_none()
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation()
-                                    })
-                                    .child(self.volume.clone()),
-                            )
+                            .when(!cli_playback, |tools| {
+                                tools.child(
+                                    // 点音量图标时避免顺带收起歌词页。
+                                    div()
+                                        .flex_none()
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation()
+                                        })
+                                        .child(self.volume.clone()),
+                                )
+                            })
                             .child(hover_icon(
                                 "player-more-button",
                                 "更多",

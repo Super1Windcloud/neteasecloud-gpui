@@ -10,6 +10,8 @@ use std::{
 use serde_json::Value;
 use tokio::{process::Command, sync::Mutex, time::timeout};
 
+use crate::models::Song;
+
 const CLI_TIMEOUT: Duration = Duration::from_secs(25);
 const EMBEDDED_CREDENTIALS: Option<(&str, &str)> =
     include!(concat!(env!("OUT_DIR"), "/official_credentials.rs"));
@@ -149,6 +151,23 @@ impl OfficialCli {
             ],
         )
         .await
+    }
+
+    pub(crate) async fn play_song(&self, song: &Song) -> Result<(), String> {
+        let keyword = match song.ar.first().and_then(|artist| artist.name.as_deref()) {
+            Some(artist) => format!("{} {artist}", song.name),
+            None => song.name.clone(),
+        };
+        let original_id = song.id.to_string();
+        let items = self.search(Kind::Song, &keyword).await?;
+        let item = items
+            .iter()
+            .find(|item| item.original_id.as_deref() == Some(original_id.as_str()))
+            .ok_or("官方 CLI 未找到这首歌的对应版本")?;
+        let command = item
+            .play_command()
+            .ok_or("官方 CLI 返回的这首歌不可播放或缺少加密 ID")?;
+        self.control(&command).await
     }
 
     pub async fn browse(&self, kind: Kind, args: &[&str]) -> Result<Vec<Item>, String> {
@@ -597,6 +616,54 @@ mod tests {
                 "--original-id",
                 "879"
             ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn library_playback_matches_the_original_song_id() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("fake ncm-cli");
+        fs::write(
+            &path,
+            r#"#!/bin/sh
+if [ "$3" = search ] && [ "$6" = '同名歌曲 歌手' ]; then
+    printf '%s\n' '{"success":true,"data":{"songs":[
+        {"originalId":"92","encryptedId":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","name":"同名歌曲"},
+        {"originalId":"91","encryptedId":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB","name":"同名歌曲"},
+        {"originalId":"93","encryptedId":"CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC","name":"同名歌曲","visible":false}
+    ]}}'
+    exit
+fi
+if [ "$3" = play ] && [ "$4" = --song ] && [ "$5" = --encrypted-id ] &&
+   [ "$6" = BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB ] && [ "$7" = --original-id ] && [ "$8" = 91 ]; then
+    printf '%s\n' '{"success":true}'
+    exit
+fi
+exit 1
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        let cli = OfficialCli::new(path.to_str().unwrap()).unwrap();
+        let mut song = Song {
+            id: 91,
+            name: "同名歌曲".into(),
+            ar: serde_json::from_value(json!([{"id": 1, "name": "歌手"}])).unwrap(),
+            ..Song::default()
+        };
+        cli.play_song(&song).await.unwrap();
+        song.id = 93;
+        assert_eq!(
+            cli.play_song(&song).await.unwrap_err(),
+            "官方 CLI 返回的这首歌不可播放或缺少加密 ID"
+        );
+        song.id = 94;
+        assert_eq!(
+            cli.play_song(&song).await.unwrap_err(),
+            "官方 CLI 未找到这首歌的对应版本"
         );
     }
 
