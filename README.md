@@ -31,13 +31,15 @@ The default Cargo `dev` profile keeps incremental compilation and debug assertio
 
 ## Use the official NetEase Cloud Music CLI
 
-Install [NetEase Cloud Music CLI](https://developer.music.163.com/st/developer/document?docId=2327e302009c437eb02af48f63d6e514), then run `ncm-cli configure` to enter your AppID and PrivateKey and choose a player. In GPUI, open **Settings → Music API**, check the CLI login, scan the QR code if prompted, and enable official mode. Set an absolute CLI path if the app cannot find the command. On Windows, select the package's `dist/index.js` if npm uses a custom installation directory.
+Packaged releases include the official CLI and Node.js. Open **Settings → Music API → Copy setup command**, paste it into a terminal, and enter your Open Platform AppID and private key. Choose an available player, then return to GPUI to check the login, scan the QR code if prompted, and enable official mode. [Official CLI and authorization guide](https://developer.music.163.com/st/developer/document?docId=2327e302009c437eb02af48f63d6e514)
+
+For `cargo run`, prepare the bundled CLI once with `python3 scripts/package.py --prepare-cli`. An optional absolute CLI path can override the bundled copy.
 
 Official mode uses `ncm-cli` for song and playlist search, daily recommendations, your playlists, and playback controls. Audio plays in the player configured in the CLI. Use **Settings** to return to the GPUI library and local player.
 
 ## Build a distributable package
 
-Install Python 3.9 or later and run the packaging script on the target platform.
+Install Python 3.9 or later and Node.js with npm on the build machine, then run the packaging script on the target platform.
 
 ```bash
 python3 scripts/package.py

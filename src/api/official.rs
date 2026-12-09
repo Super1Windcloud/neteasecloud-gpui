@@ -1,6 +1,11 @@
 //! 网易云个人开放平台使用官方 CLI 管理授权、资源 ID 和外部播放器。
 
-use std::{path::Path, process::Stdio, time::Duration};
+use std::{
+    ffi::OsStr,
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
 
 use serde_json::Value;
 use tokio::{process::Command, sync::Mutex, time::timeout};
@@ -63,7 +68,7 @@ impl LoginStatus {
         match self {
             Self::Ready => "官方 CLI 已登录",
             Self::NotSignedIn => "请通过官方 CLI 扫码登录",
-            Self::NeedsConfiguration => "请在官方 CLI 中配置 AppID 和 PrivateKey",
+            Self::NeedsConfiguration => "请先配置网易云开放平台的 AppID 和 PrivateKey",
         }
     }
 }
@@ -186,14 +191,49 @@ impl OfficialCli {
         .map_err(|_| "官方 CLI 请求超时，请重试".to_owned())?
         .map_err(|error| match error.kind() {
             std::io::ErrorKind::NotFound => {
-                "找不到 ncm-cli 或 Node.js。请先安装官方 CLI，或填写它的绝对路径".into()
+                "找不到 ncm-cli 或 Node.js。请确认应用包完整，或填写自定义 CLI 的绝对路径".into()
             }
             std::io::ErrorKind::PermissionDenied => "无法执行 ncm-cli，请检查文件权限".into(),
             _ => "启动官方 CLI 失败".into(),
         })
     }
 
+    pub fn configure_command(&self) -> Result<String, String> {
+        let command = self.command()?;
+        let command = command.as_std();
+        let args = std::iter::once(command.get_program())
+            .chain(command.get_args())
+            .map(|arg| {
+                let arg = arg.to_str().ok_or("CLI 路径包含终端无法使用的字符")?;
+                let escaped = if cfg!(windows) {
+                    arg.replace('\'', "''")
+                } else {
+                    arg.replace('\'', "'\\''")
+                };
+                Ok(format!("'{escaped}'"))
+            })
+            .collect::<Result<Vec<_>, &str>>()?
+            .join(" ");
+        let prefix = if cfg!(windows) { "& " } else { "" };
+        Ok(format!("{prefix}{args} configure"))
+    }
+
     fn command(&self) -> Result<Command, String> {
+        if self.0.is_empty()
+            && let Some((node, entry)) = std::env::current_exe()
+                .ok()
+                .as_deref()
+                .and_then(bundled_cli)
+        {
+            let mut command = Command::new(&node);
+            command.arg(&entry);
+            if let Some(directory) = entry.parent() {
+                command.current_dir(directory);
+            }
+            command.env_remove("NODE_OPTIONS").env_remove("NODE_PATH");
+            configure_process(&mut command, node.parent());
+            return Ok(command);
+        }
         let path = Path::new(&self.0);
         let mut path = path.to_path_buf();
         #[cfg(windows)]
@@ -227,29 +267,48 @@ impl OfficialCli {
         } else {
             Command::new(&path)
         };
-        #[cfg(target_os = "macos")]
-        {
-            // 从 Finder 打开时，应用通常拿不到 npm / Homebrew 的 shell PATH。
-            let search_path = std::env::var_os("PATH").unwrap_or_default();
-            let paths = path
-                .parent()
-                .filter(|parent| parent.is_absolute())
-                .into_iter()
-                .map(Path::to_path_buf)
-                .chain(std::env::split_paths(&search_path))
-                .chain([
-                    "/opt/homebrew/bin".into(),
-                    "/usr/local/bin".into(),
-                    "/usr/bin".into(),
-                ]);
-            if let Ok(search_path) = std::env::join_paths(paths) {
-                command.env("PATH", search_path);
-            }
-        }
-        #[cfg(windows)]
-        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        configure_process(&mut command, path.parent());
         Ok(command)
     }
+}
+
+fn bundled_cli(executable: &Path) -> Option<(PathBuf, PathBuf)> {
+    let directory = executable.parent()?;
+    let bundle = directory
+        .parent()
+        .filter(|parent| parent.file_name() == Some(OsStr::new("Contents")))
+        .filter(|_| directory.file_name() == Some(OsStr::new("MacOS")));
+    let cli = bundle.map_or_else(
+        || directory.join("ncm-cli"),
+        |contents| contents.join("Resources/ncm-cli"),
+    );
+    let node = bundle.map_or_else(
+        || cli.join(if cfg!(windows) { "node.exe" } else { "node" }),
+        |contents| contents.join("Helpers/node"),
+    );
+    let entry = cli.join("node_modules/@music163/ncm-cli/dist/index.js");
+    (node.is_file() && entry.is_file()).then_some((node, entry))
+}
+
+fn configure_process(command: &mut Command, directory: Option<&Path>) {
+    let search_path = std::env::var_os("PATH").unwrap_or_default();
+    let paths = directory
+        .filter(|path| path.is_absolute())
+        .into_iter()
+        .map(Path::to_path_buf)
+        .chain(std::env::split_paths(&search_path));
+    #[cfg(target_os = "macos")]
+    // Finder 的 PATH 通常不包含 Homebrew，CLI 可能需要从那里启动 mpv。
+    let paths = paths.chain([
+        "/opt/homebrew/bin".into(),
+        "/usr/local/bin".into(),
+        "/usr/bin".into(),
+    ]);
+    if let Ok(search_path) = std::env::join_paths(paths) {
+        command.env("PATH", search_path);
+    }
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
 }
 
 fn parse_json(stdout: &[u8]) -> Result<Value, String> {
@@ -387,6 +446,34 @@ fn parse_item(kind: Kind, row: &Value) -> Option<Item> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn bundled_cli_uses_the_app_installation_layout() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let portable = root.join("portable/ncm-cli");
+        let contents = root.join("网易云音乐.app/Contents");
+        for (executable, node, cli) in [
+            (
+                root.join("portable/music"),
+                portable.join(if cfg!(windows) { "node.exe" } else { "node" }),
+                portable,
+            ),
+            (
+                contents.join("MacOS/music"),
+                contents.join("Helpers/node"),
+                contents.join("Resources/ncm-cli"),
+            ),
+        ] {
+            let entry = cli.join("node_modules/@music163/ncm-cli/dist/index.js");
+            std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+            std::fs::write(&entry, "").unwrap();
+            assert!(bundled_cli(&executable).is_none());
+            std::fs::create_dir_all(node.parent().unwrap()).unwrap();
+            std::fs::write(&node, "").unwrap();
+            assert_eq!(bundled_cli(&executable), Some((node, entry)));
+        }
+    }
 
     #[test]
     fn official_playback_requires_a_playable_song_and_both_ids() {

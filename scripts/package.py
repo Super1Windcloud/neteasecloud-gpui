@@ -13,6 +13,8 @@ import tempfile
 import tarfile
 import zipfile
 
+from package_ncm_cli import bundle_cli_paths, stage_cli
+
 
 def windows_architecture(host):
     architecture = host.split("-", 1)[0]
@@ -87,7 +89,7 @@ def add_windows_distribution(output, host, version, runtime):
     (output / "README.txt").write_text(
         f"网易云音乐 GPUI 练习项目 {version} ({host})\n\n"
         "支持 Windows 10/11。请先完整解压 ZIP，再运行 netease-music-gpui.exe。\n"
-        "请保留 EXE、assets 和同目录 DLL；无需安装 Python、Rust 或管理员权限。\n"
+        "请保留 EXE、assets、ncm-cli 和同目录 DLL；无需安装 Node.js、Python 或 Rust。\n"
         "VC 运行库以应用本地 DLL 随包提供。\n\n"
         "登录会话和播放记录保存在 %APPDATA%/NeteaseMusicGpui/，\n"
         "封面和音频缓存保存在 %LOCALAPPDATA%/NeteaseMusicGpui/Cache/。\n"
@@ -146,10 +148,20 @@ def assemble(root, executable, output, platform, version):
     shutil.copytree(root / "assets", resources)
 
 
+def replace_output(output, destination):
+    if destination.exists():
+        if destination.resolve().parent != destination.parent.resolve():
+            raise RuntimeError(f"Refusing to replace bundle outside output directory: {destination}")
+        shutil.rmtree(destination)
+    shutil.move(output, destination)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runtime-dir", type=Path, help="Windows official VC release CRT directory")
     parser.add_argument("--target", help="Cargo target triple (cross-compilation is only supported on macOS)")
+    parser.add_argument("--prepare-cli", action="store_true",
+                        help="Prepare the bundled CLI for cargo run without building the app")
     args = parser.parse_args()
     if sys.platform not in ("darwin", "win32", "linux"):
         raise SystemExit("Run this script on macOS, Windows or Linux to build for that platform")
@@ -164,29 +176,40 @@ def main():
     build_target = args.target or host
     if build_target != host and not (sys.platform == "darwin" and build_target in ("aarch64-apple-darwin", "x86_64-apple-darwin")):
         raise SystemExit("Cross-compilation is only supported between macOS architectures")
+    target = Path(metadata["target_directory"])
+    cache = target / "ncm-cli-downloads"
+    if args.prepare_cli:
+        debug = target / build_target / "debug" if args.target else target / "debug"
+        debug.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=debug) as temporary:
+            directory, node = bundle_cli_paths(Path(temporary), "win32" if sys.platform == "win32" else "linux")
+            stage_cli(root, cache, build_target, directory, node)
+            replace_output(directory, debug / directory.name)
+        print(debug / "ncm-cli")
+        return
     runtime = find_windows_runtime(host, args.runtime_dir) if sys.platform == "win32" else None
     subprocess.run(["cargo", "build", "--locked", "--release", "--bin", package["name"],
                     "--target", build_target], cwd=root, check=True)
-    target = Path(metadata["target_directory"])
     executable = target / build_target / "release" / (package["name"] + (".exe" if sys.platform == "win32" else ""))
     destination = target / "bundle" / ("NetEase Music.app" if sys.platform == "darwin" else package["name"])
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=destination.parent) as temporary:
         output = Path(temporary) / destination.name
         assemble(root, executable, output, sys.platform, package["version"])
+        directory, node = bundle_cli_paths(output, sys.platform)
+        stage_cli(root, cache, build_target, directory, node)
         if runtime is not None:
             add_windows_distribution(output, host, package["version"], runtime)
         if sys.platform == "darwin":
             # 未指定证书时保留本地 ad-hoc 签名。CI 可通过环境变量指定 Apple 身份。
             identity = os.environ.get("APPLE_SIGNING_IDENTITY") or "-"
+            subprocess.run([
+                "codesign", "--force", "--preserve-metadata=entitlements,flags,runtime",
+                "--sign", identity, str(node),
+            ], check=True)
             subprocess.run(["codesign", "--force", "--sign", identity, str(output)], check=True)
-            subprocess.run(["codesign", "--verify", "--strict", "--verbose=2", str(output)], check=True)
-        if destination.exists():
-            # Refuse to recursively replace a symlink pointing outside the bundle directory.
-            if destination.resolve().parent != destination.parent.resolve():
-                raise RuntimeError(f"Refusing to replace bundle outside output directory: {destination}")
-            shutil.rmtree(destination)
-        shutil.move(output, destination)
+            subprocess.run(["codesign", "--verify", "--deep", "--strict", "--verbose=2", str(output)], check=True)
+        replace_output(output, destination)
     print(destination)
     if sys.platform == "win32":
         archive = destination.parent / f"{package['name']}-{package['version']}-{host}.zip"

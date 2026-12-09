@@ -28,7 +28,7 @@ pub(crate) struct OfficialPage {
     authorization: Resource<Arc<Image>>,
     control: Resource<()>,
     switching: bool,
-    settings_error: Option<String>,
+    settings_message: Option<String>,
     heading: String,
     player_message: Option<String>,
     scroll: ScrollHandle,
@@ -45,7 +45,7 @@ impl OfficialPage {
         cx: &mut Context<Self>,
     ) -> Self {
         let cli_path = cx.new(|cx| {
-            let mut input = InputState::new(window, cx).placeholder("留空自动查找 ncm-cli");
+            let mut input = InputState::new(window, cx).placeholder("留空优先使用内置 ncm-cli");
             input.set_value(preference.cli_path.as_str(), window, cx);
             input
         });
@@ -55,7 +55,7 @@ impl OfficialPage {
                 if matches!(event, InputEvent::Change) {
                     this.login.reset();
                     this.authorization.reset();
-                    this.settings_error = None;
+                    this.settings_message = None;
                     cx.notify();
                 }
             }),
@@ -76,7 +76,7 @@ impl OfficialPage {
             authorization: Resource::new(),
             control: Resource::new(),
             switching: false,
-            settings_error: None,
+            settings_message: None,
             heading: String::new(),
             player_message: None,
             scroll: ScrollHandle::new(),
@@ -102,7 +102,7 @@ impl OfficialPage {
 
     fn check_login(&mut self, cx: &mut Context<Self>) {
         let cli = OfficialCli::new(self.cli_path.read(cx).value().as_ref());
-        self.settings_error = None;
+        self.settings_message = None;
         self.login.reset();
         self.login.fetch(
             "official CLI login check",
@@ -112,8 +112,22 @@ impl OfficialPage {
         );
     }
 
+    fn copy_configuration_command(&mut self, cx: &mut Context<Self>) {
+        let command = OfficialCli::new(self.cli_path.read(cx).value().as_ref())
+            .and_then(|cli| cli.configure_command());
+        self.settings_message = Some(match command {
+            Ok(command) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(command));
+                "已复制配置命令，请粘贴到终端运行".into()
+            }
+            Err(error) => error,
+        });
+        cx.notify();
+    }
+
     fn request_login(&mut self, cx: &mut Context<Self>) {
         let cli = OfficialCli::new(self.cli_path.read(cx).value().as_ref());
+        self.settings_message = None;
         self.authorization.reset();
         self.authorization.fetch(
             "official CLI request authorization",
@@ -139,7 +153,7 @@ impl OfficialPage {
         };
         let persistence = self.persistence.clone();
         self.switching = true;
-        self.settings_error = None;
+        self.settings_message = None;
         let worker = MusicApi::global(cx).runtime.spawn(async move {
             if enabling {
                 let status = OfficialCli::new(&next.cli_path)?.login_status().await?;
@@ -174,7 +188,7 @@ impl OfficialPage {
                         page.settings_open = false;
                         cx.emit(BackendChanged);
                     }
-                    Err(error) => page.settings_error = Some(error),
+                    Err(error) => page.settings_message = Some(error),
                 }
                 cx.notify();
             });
@@ -259,8 +273,10 @@ impl OfficialPage {
         let check_status = if self.login.is_loading() {
             "正在检测官方 CLI…"
         } else {
-            self.login
-                .error()
+            self.settings_message
+                .as_deref()
+                .or_else(|| self.authorization.error())
+                .or_else(|| self.login.error())
                 .or_else(|| login_status.map(LoginStatus::label))
                 .unwrap_or("")
         };
@@ -275,21 +291,22 @@ impl OfficialPage {
             .child(div().max_w(px(620.)).flex().flex_col().gap_4()
                 .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("设置 · 音乐接口"))
                 .child(div().text_sm().text_color(colors.secondary_foreground).child(if active { "当前使用网易云官方 CLI" } else { "当前使用 ncm-api-rs" }))
-                .child(div().text_sm().child("官方模式使用 ncm-cli 的账号授权，音频由 CLI 配置的 mpv 或网易云客户端播放。"))
+                .child(div().text_sm().child("官方模式使用随应用提供的 ncm-cli，音频由配置的 mpv 或网易云客户端播放。"))
                 .child(div().flex().flex_col().gap_2()
-                    .child(div().text_sm().child("ncm-cli 路径"))
+                    .child(div().text_sm().child("自定义 CLI 路径（可选）"))
                     .when(active || self.switching, |row| {
                         let path = self.cli_path.read(cx).value();
                         row.child(div().text_sm().child(if path.is_empty() {
-                            "自动查找 ncm-cli".into()
+                            "优先使用内置 ncm-cli".into()
                         } else {
                             path
                         }))
                     })
                     .when(!active && !self.switching, |row| row.child(Input::new(&self.cli_path))))
-                .child(div().text_sm().text_color(colors.secondary_foreground).child("首次使用请安装官方 CLI，在终端运行 ncm-cli configure，并填写 AppID 和 PrivateKey。"))
+                .child(div().text_sm().text_color(colors.secondary_foreground).child("首次使用请复制配置命令到终端，填写开放平台 AppID 和私钥，再检测登录。"))
                 .child(div().flex().flex_wrap().gap_2()
-                    .child(button("ncm-cli-guide", "安装与配置", colors).on_click(|_, _, cx| cx.open_url(CLI_GUIDE)))
+                    .child(button("ncm-cli-configure", "复制配置命令", colors).disabled(busy).on_click(cx.listener(|page, _, _, cx| page.copy_configuration_command(cx))))
+                    .child(button("ncm-cli-guide", "授权说明", colors).on_click(|_, _, cx| cx.open_url(CLI_GUIDE)))
                     .child(button("ncm-cli-check", "检测登录", colors).disabled(busy).on_click(cx.listener(|page, _, _, cx| page.check_login(cx))))
                     .when(login_status == Some(LoginStatus::NotSignedIn), |row| row.child(
                         button("ncm-cli-login", "生成登录二维码", colors).disabled(busy).on_click(cx.listener(|page, _, _, cx| page.request_login(cx))),
@@ -301,8 +318,7 @@ impl OfficialPage {
                 .child(div().text_sm().text_color(colors.secondary_foreground).child(check_status.to_owned()))
                 .when_some(authorization, |panel, qr| panel
                     .child(img(qr).size(px(160.)).bg(white()).rounded_md())
-                    .child(div().text_sm().child("请用网易云音乐 App 扫码，确认后点击「检测登录」。")))
-                .when_some(self.authorization.error().or(self.settings_error.as_deref()), |panel, error| panel.child(div().text_sm().child(error.to_owned()))))
+                    .child(div().text_sm().child("请用网易云音乐 App 扫码，确认后点击「检测登录」。"))))
     }
 
     fn library(&self, colors: ColorTokens, cx: &mut Context<Self>) -> impl IntoElement {
