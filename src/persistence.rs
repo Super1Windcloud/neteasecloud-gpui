@@ -52,11 +52,20 @@ pub enum AppearancePreference {
     Dark,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub(crate) struct MusicBackendPreference {
     pub official_enabled: bool,
     pub cli_path: String,
+}
+
+impl Default for MusicBackendPreference {
+    fn default() -> Self {
+        Self {
+            official_enabled: true,
+            cli_path: String::new(),
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -450,17 +459,19 @@ mod tests {
     }
 
     #[test]
-    fn music_backend_defaults_to_builtin_and_round_trips_the_cli_path() {
+    fn music_backend_defaults_to_cli_and_respects_a_saved_builtin_choice() {
         let directory = tempfile::tempdir().unwrap();
         let store = Persistence::at(directory.path().join("data"));
-        assert!(!store.load_music_backend().unwrap().official_enabled);
+        let default = store.load_music_backend().unwrap();
+        assert!(default.official_enabled);
+        assert!(default.cli_path.is_empty());
         let saved = MusicBackendPreference {
-            official_enabled: true,
+            official_enabled: false,
             cli_path: "/some/ncm-cli".into(),
         };
         store.save_music_backend(&saved).unwrap();
         let restored = store.load_music_backend().unwrap();
-        assert!(restored.official_enabled);
+        assert!(!restored.official_enabled);
         assert_eq!(restored.cli_path, saved.cli_path);
         assert_eq!(store.load_session().unwrap(), None);
     }

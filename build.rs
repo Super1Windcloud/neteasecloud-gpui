@@ -1,15 +1,18 @@
 use std::{env, fs, path::PathBuf};
 
 fn main() {
+    println!("cargo:rerun-if-changed=.env");
     println!("cargo:rerun-if-changed=packaging/windows.rc");
     println!("cargo:rerun-if-changed=packaging/netease-music-gpui.ico");
     println!("cargo:rerun-if-changed=Cargo.toml");
+    let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("Cargo manifest directory"));
+    let output = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output directory"));
+    embed_official_credentials(&root, &output);
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
 
-    let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
-    let output = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("windows.rc");
+    let output = output.join("windows.rc");
     let version_numbers = ["MAJOR", "MINOR", "PATCH"]
         .map(|part| env::var(format!("CARGO_PKG_VERSION_{part}")).unwrap())
         .join(",");
@@ -28,4 +31,46 @@ fn main() {
     embed_resource::compile_for(&output, ["netease-music-gpui"], embed_resource::NONE)
         .manifest_required()
         .expect("compile Windows application icon and version information");
+}
+
+fn embed_official_credentials(root: &std::path::Path, output: &std::path::Path) {
+    let source = match fs::read_to_string(root.join(".env")) {
+        Ok(source) => source,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => panic!("read local .env: {error}"),
+    };
+    let mut app_id = "";
+    let mut private_key = "";
+    for line in source.trim_start_matches('\u{feff}').lines() {
+        let line = line.trim();
+        let line = line.strip_prefix("export ").unwrap_or(line);
+        let Some((name, value)) = line.split_once('=') else {
+            continue;
+        };
+        let target = match name.trim() {
+            "NETEASE_APP_ID" => &mut app_id,
+            "NETEASE_PRIVATE_KEY" => &mut private_key,
+            _ => continue,
+        };
+        // 开放平台的复制按钮返回单行值。保留 Base64 末尾的等号。
+        let value = value.split('#').next().unwrap_or_default().trim();
+        *target = value.trim_matches(['\'', '"']);
+    }
+    let credentials = if app_id.is_empty() || private_key.is_empty() {
+        "None".to_owned()
+    } else {
+        format!("Some(({app_id:?}, {private_key:?}))")
+    };
+    // 通过生成文件编译进程序，避免把值写入 Cargo 的构建指令和日志。
+    let mut file = fs::OpenOptions::new();
+    file.create(true).truncate(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        file.mode(0o600);
+    }
+    use std::io::Write;
+    file.open(output.join("official_credentials.rs"))
+        .and_then(|mut file| file.write_all(credentials.as_bytes()))
+        .expect("write compiled official CLI credentials");
 }

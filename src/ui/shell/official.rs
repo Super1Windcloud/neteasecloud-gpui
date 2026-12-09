@@ -90,6 +90,7 @@ impl OfficialPage {
 
     pub(super) fn settings_open(&self) -> bool {
         self.settings_open
+            || (self.preference.official_enabled && self.login.value() != Some(&LoginStatus::Ready))
     }
 
     pub(super) fn toggle_settings(&mut self, cx: &mut Context<Self>) {
@@ -265,6 +266,13 @@ impl OfficialPage {
         let busy = self.switching || self.login.is_loading() || self.authorization.is_loading();
         let active = self.preference.official_enabled;
         let login_status = self.login.value().copied();
+        let manual_setup = !OfficialCli::has_embedded_credentials()
+            || login_status == Some(LoginStatus::NeedsConfiguration);
+        let setup_instructions = if manual_setup {
+            "首次使用请复制配置命令到终端，填写开放平台 AppID 和私钥，再检测登录。"
+        } else {
+            "本应用已内置开放平台凭据。首次使用请检测登录，并按提示扫码。"
+        };
         let authorization = if login_status == Some(LoginStatus::NotSignedIn) {
             self.authorization.value().cloned()
         } else {
@@ -287,38 +295,119 @@ impl OfficialPage {
         } else {
             "启用官方模式"
         };
-        div().id("music-backend-settings").size_full().overflow_y_scroll().px_10().py_6()
-            .child(div().max_w(px(620.)).flex().flex_col().gap_4()
-                .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("设置 · 音乐接口"))
-                .child(div().text_sm().text_color(colors.secondary_foreground).child(if active { "当前使用网易云官方 CLI" } else { "当前使用 ncm-api-rs" }))
-                .child(div().text_sm().child("官方模式使用随应用提供的 ncm-cli，音频由配置的 mpv 或网易云客户端播放。"))
-                .child(div().flex().flex_col().gap_2()
-                    .child(div().text_sm().child("自定义 CLI 路径（可选）"))
-                    .when(active || self.switching, |row| {
-                        let path = self.cli_path.read(cx).value();
-                        row.child(div().text_sm().child(if path.is_empty() {
-                            "优先使用内置 ncm-cli".into()
-                        } else {
-                            path
-                        }))
-                    })
-                    .when(!active && !self.switching, |row| row.child(Input::new(&self.cli_path))))
-                .child(div().text_sm().text_color(colors.secondary_foreground).child("首次使用请复制配置命令到终端，填写开放平台 AppID 和私钥，再检测登录。"))
-                .child(div().flex().flex_wrap().gap_2()
-                    .child(button("ncm-cli-configure", "复制配置命令", colors).disabled(busy).on_click(cx.listener(|page, _, _, cx| page.copy_configuration_command(cx))))
-                    .child(button("ncm-cli-guide", "授权说明", colors).on_click(|_, _, cx| cx.open_url(CLI_GUIDE)))
-                    .child(button("ncm-cli-check", "检测登录", colors).disabled(busy).on_click(cx.listener(|page, _, _, cx| page.check_login(cx))))
-                    .when(login_status == Some(LoginStatus::NotSignedIn), |row| row.child(
-                        button("ncm-cli-login", "生成登录二维码", colors).disabled(busy).on_click(cx.listener(|page, _, _, cx| page.request_login(cx))),
+        div()
+            .id("music-backend-settings")
+            .size_full()
+            .overflow_y_scroll()
+            .px_10()
+            .py_6()
+            .child(
+                div()
+                    .max_w(px(620.))
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(
+                        div()
+                            .text_xl()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("设置 · 音乐接口"),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(colors.secondary_foreground)
+                            .child(if active {
+                                "当前使用网易云官方 CLI"
+                            } else {
+                                "当前使用 ncm-api-rs"
+                            }),
+                    )
+                    .child(div().text_sm().child(
+                        "官方模式使用随应用提供的 ncm-cli，音频由配置的 mpv 或网易云客户端播放。",
                     ))
-                    .child(button("ncm-cli-toggle", switch_label, colors)
-                        .bg(colors.primary).text_color(colors.primary_foreground)
-                        .disabled(busy || self.control.is_loading())
-                        .on_click(cx.listener(|page, _, _, cx| page.switch_backend(cx)))))
-                .child(div().text_sm().text_color(colors.secondary_foreground).child(check_status.to_owned()))
-                .when_some(authorization, |panel, qr| panel
-                    .child(img(qr).size(px(160.)).bg(white()).rounded_md())
-                    .child(div().text_sm().child("请用网易云音乐 App 扫码，确认后点击「检测登录」。"))))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(div().text_sm().child("自定义 CLI 路径（可选）"))
+                            .when(active || self.switching, |row| {
+                                let path = self.cli_path.read(cx).value();
+                                row.child(div().text_sm().child(if path.is_empty() {
+                                    "优先使用内置 ncm-cli".into()
+                                } else {
+                                    path
+                                }))
+                            })
+                            .when(!active && !self.switching, |row| {
+                                row.child(Input::new(&self.cli_path))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(colors.secondary_foreground)
+                            .child(setup_instructions),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .when(manual_setup, |row| {
+                                row.child(
+                                    button("ncm-cli-configure", "复制配置命令", colors)
+                                        .disabled(busy)
+                                        .on_click(cx.listener(|page, _, _, cx| {
+                                            page.copy_configuration_command(cx)
+                                        })),
+                                )
+                            })
+                            .child(
+                                button("ncm-cli-guide", "授权说明", colors)
+                                    .on_click(|_, _, cx| cx.open_url(CLI_GUIDE)),
+                            )
+                            .child(
+                                button("ncm-cli-check", "检测登录", colors)
+                                    .disabled(busy)
+                                    .on_click(cx.listener(|page, _, _, cx| page.check_login(cx))),
+                            )
+                            .when(login_status == Some(LoginStatus::NotSignedIn), |row| {
+                                row.child(
+                                    button("ncm-cli-login", "生成登录二维码", colors)
+                                        .disabled(busy)
+                                        .on_click(
+                                            cx.listener(|page, _, _, cx| page.request_login(cx)),
+                                        ),
+                                )
+                            })
+                            .child(
+                                button("ncm-cli-toggle", switch_label, colors)
+                                    .bg(colors.primary)
+                                    .text_color(colors.primary_foreground)
+                                    .disabled(busy || self.control.is_loading())
+                                    .on_click(
+                                        cx.listener(|page, _, _, cx| page.switch_backend(cx)),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(colors.secondary_foreground)
+                            .child(check_status.to_owned()),
+                    )
+                    .when_some(authorization, |panel, qr| {
+                        panel
+                            .child(img(qr).size(px(160.)).bg(white()).rounded_md())
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .child("请用网易云音乐 App 扫码，确认后点击「检测登录」。"),
+                            )
+                    }),
+            )
     }
 
     fn library(&self, colors: ColorTokens, cx: &mut Context<Self>) -> impl IntoElement {
@@ -513,7 +602,7 @@ impl OfficialPage {
 impl Render for OfficialPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = Theme::global(cx).tokens.colors;
-        if self.settings_open {
+        if self.settings_open() {
             self.settings(colors, cx).into_any_element()
         } else {
             self.library(colors, cx).into_any_element()

@@ -11,6 +11,15 @@ use serde_json::Value;
 use tokio::{process::Command, sync::Mutex, time::timeout};
 
 const CLI_TIMEOUT: Duration = Duration::from_secs(25);
+const EMBEDDED_CREDENTIALS: Option<(&str, &str)> =
+    include!(concat!(env!("OUT_DIR"), "/official_credentials.rs"));
+// 0.1.7 的登录入口先检查 CLI 凭据存储。用官方 config set 初始化，
+// 在 Node 内部构造参数，避免把私钥放到操作系统记录的命令行上。
+const CONFIGURE_FROM_ENV: &str = r#"
+const [entry, field, variable] = process.argv.slice(1);
+process.argv = [process.execPath, entry, 'config', 'set', field, process.env[variable]];
+require(entry);
+"#;
 // CLI 子进程共用配置和令牌文件。串行运行，避免同时刷新同一份会话。
 static CLI_PROCESS: Mutex<()> = Mutex::const_new(());
 
@@ -77,6 +86,10 @@ impl LoginStatus {
 pub(crate) struct OfficialCli(String);
 
 impl OfficialCli {
+    pub(crate) fn has_embedded_credentials() -> bool {
+        EMBEDDED_CREDENTIALS.is_some()
+    }
+
     pub fn new(path: &str) -> Result<Self, String> {
         let path = path.trim();
         if !path.is_empty() && !Path::new(path).is_absolute() {
@@ -89,8 +102,7 @@ impl OfficialCli {
         let output = self
             .output(&["login", "--check", "--output", "json"])
             .await?;
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if stderr.contains("API key 未设置") {
+        if missing_credentials(&output) {
             return Ok(LoginStatus::NeedsConfiguration);
         }
         let body = parse_json(&output.stdout)?;
@@ -157,10 +169,9 @@ impl OfficialCli {
         let output = self.output(args).await?;
         let parsed = parse_json(&output.stdout);
         if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(match parsed {
                 Ok(body) => cli_failure(&body),
-                Err(_) if stderr.contains("API key 未设置") => {
+                Err(_) if missing_credentials(&output) => {
                     LoginStatus::NeedsConfiguration.label().into()
                 }
                 Err(_) => "官方 CLI 命令执行失败。请检查 CLI 登录、版本和播放器配置".into(),
@@ -177,29 +188,39 @@ impl OfficialCli {
     }
 
     async fn output(&self, args: &[&str]) -> Result<std::process::Output, String> {
-        let mut command = self.command()?;
-        command
-            .args(args)
-            .stdin(Stdio::null())
-            .kill_on_drop(true)
-            .env("NO_COLOR", "1");
         timeout(CLI_TIMEOUT, async {
             let _process = CLI_PROCESS.lock().await;
-            command.output().await
+            self.output_with_credentials(args, EMBEDDED_CREDENTIALS)
+                .await
         })
         .await
         .map_err(|_| "官方 CLI 请求超时，请重试".to_owned())?
-        .map_err(|error| match error.kind() {
-            std::io::ErrorKind::NotFound => {
-                "找不到 ncm-cli 或 Node.js。请确认应用包完整，或填写自定义 CLI 的绝对路径".into()
+    }
+
+    async fn output_with_credentials(
+        &self,
+        args: &[&str],
+        credentials: Option<(&str, &str)>,
+    ) -> Result<std::process::Output, String> {
+        let output = run_cli(self.command(None)?, args, credentials).await?;
+        if credentials.is_none() || output.status.success() || !missing_credentials(&output) {
+            return Ok(output);
+        }
+        let Ok(app_id) = self.command(Some(("appId", "NETEASE_APP_ID"))) else {
+            // 其他可执行文件可以使用凭据环境变量或自己的配置向导。
+            return Ok(output);
+        };
+        let private_key = self.command(Some(("privateKey", "NETEASE_PRIVATE_KEY")))?;
+        for command in [app_id, private_key] {
+            if !run_cli(command, &[], credentials).await?.status.success() {
+                return Err("初始化官方 CLI 凭据失败，请检查 CLI 版本和本地配置权限".into());
             }
-            std::io::ErrorKind::PermissionDenied => "无法执行 ncm-cli，请检查文件权限".into(),
-            _ => "启动官方 CLI 失败".into(),
-        })
+        }
+        run_cli(self.command(None)?, args, credentials).await
     }
 
     pub fn configure_command(&self) -> Result<String, String> {
-        let command = self.command()?;
+        let command = self.command(None)?;
         let command = command.as_std();
         let args = std::iter::once(command.get_program())
             .chain(command.get_args())
@@ -218,7 +239,7 @@ impl OfficialCli {
         Ok(format!("{prefix}{args} configure"))
     }
 
-    fn command(&self) -> Result<Command, String> {
+    fn command(&self, configure: Option<(&str, &str)>) -> Result<Command, String> {
         if self.0.is_empty()
             && let Some((node, entry)) = std::env::current_exe()
                 .ok()
@@ -226,7 +247,7 @@ impl OfficialCli {
                 .and_then(bundled_cli)
         {
             let mut command = Command::new(&node);
-            command.arg(&entry);
+            node_cli_args(&mut command, &entry, configure);
             if let Some(directory) = entry.parent() {
                 command.current_dir(directory);
             }
@@ -262,14 +283,54 @@ impl OfficialCli {
         }
         let mut command = if extension.eq_ignore_ascii_case("js") {
             let mut node = Command::new("node");
-            node.arg(&path);
+            node_cli_args(&mut node, &path, configure);
             node
         } else {
+            if configure.is_some() {
+                return Err("自动初始化需要内置 CLI 或自定义 CLI 的 dist/index.js".into());
+            }
             Command::new(&path)
         };
         configure_process(&mut command, path.parent());
         Ok(command)
     }
+}
+
+fn node_cli_args(command: &mut Command, entry: &Path, configure: Option<(&str, &str)>) {
+    if let Some((field, variable)) = configure {
+        command.args(["-e", CONFIGURE_FROM_ENV, "--"]);
+        command.arg(entry).args([field, variable]);
+    } else {
+        command.arg(entry);
+    }
+}
+
+async fn run_cli(
+    mut command: Command,
+    args: &[&str],
+    credentials: Option<(&str, &str)>,
+) -> Result<std::process::Output, String> {
+    command
+        .args(args)
+        .stdin(Stdio::null())
+        .kill_on_drop(true)
+        .env("NO_COLOR", "1");
+    if let Some((app_id, private_key)) = credentials {
+        command
+            .env("NETEASE_APP_ID", app_id)
+            .env("NETEASE_PRIVATE_KEY", private_key);
+    }
+    command.output().await.map_err(|error| match error.kind() {
+        std::io::ErrorKind::NotFound => {
+            "找不到 ncm-cli 或 Node.js。请确认应用包完整，或填写自定义 CLI 的绝对路径".into()
+        }
+        std::io::ErrorKind::PermissionDenied => "无法执行 ncm-cli，请检查文件权限".into(),
+        _ => "启动官方 CLI 失败".into(),
+    })
+}
+
+fn missing_credentials(output: &std::process::Output) -> bool {
+    String::from_utf8_lossy(&output.stderr).contains("API key 未设置")
 }
 
 fn bundled_cli(executable: &Path) -> Option<(PathBuf, PathBuf)> {
