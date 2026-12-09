@@ -4364,16 +4364,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "md-5"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "69b6441f590336821bb897fb28fc622898ccceb1d6cea3fde5ea86b090c4de98"
-dependencies = [
- "cfg-if",
- "digest 0.11.3",
-]
-
-[[package]]
 name = "memchr"
 version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4542,16 +4532,16 @@ dependencies = [
 [[package]]
 name = "ncm-api-rs"
 version = "0.1.0"
-source = "git+https://github.com/AMagicPear/ncm-api-rs.git#9f107048bfe4c33f2a3f90a70dc4418191d4f2b1"
+source = "git+https://github.com/SPlayer-Dev/ncm-api-rs?tag=v0.1.0#133b65bfe482e41ebccf018870d3fce07bf58eb3"
 dependencies = [
  "aes",
- "base64 0.23.1",
+ "base64 0.22.1",
  "cbc",
  "chrono",
  "ecb",
  "hex",
- "md-5 0.11.0",
- "rand 0.9.5",
+ "md-5",
+ "rand 0.8.8",
  "regex-lite",
  "reqwest",
  "rsa",
@@ -4607,6 +4597,7 @@ dependencies = [
  "hex",
  "image",
  "log",
+ "md-5",
  "ncm-api-rs",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -5347,7 +5338,7 @@ dependencies = [
  "getrandom 0.4.4",
  "hkdf",
  "hmac",
- "md-5 0.10.6",
+ "md-5",
  "num",
  "num-bigint-dig 0.9.1",
  "pbkdf2",

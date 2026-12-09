@@ -42,6 +42,8 @@ impl MusicApi {
     }
 
     pub async fn clear_message_counts(client: &ApiClient) -> Result<(), String> {
-        Self::request(client.msg_count_clear()).await.map(|_| ())
+        Self::request(client.msg_count_clear(&Query::new()))
+            .await
+            .map(|_| ())
     }
 }

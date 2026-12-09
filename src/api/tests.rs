@@ -5,11 +5,11 @@ use crate::models::{CommentResource, CreativeTarget, MessageItem, PLAYLIST_BLOCK
 use futures::AsyncReadExt;
 use gpui::http_client::HttpClient;
 
-/// 本地 HTTP 服务同时覆盖 SDK 透传和三个直连客户端，不依赖外网或真实账号。
+/// 本地 HTTP 服务覆盖 API 响应和三个直连客户端。
 async fn local_api_server(
     http_status: u16,
     body: serde_json::Value,
-) -> (String, tokio::task::JoinHandle<()>) {
+) -> (String, tokio::task::JoinHandle<String>) {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -38,10 +38,11 @@ async fn local_api_server(
         }
         let body = body.to_string();
         let response = format!(
-            "HTTP/1.1 {http_status} Fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\nSet-Cookie: fixture=preserved\r\nConnection: close\r\n\r\n{body}",
+            "HTTP/1.1 {http_status} Fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\nSet-Cookie: fixture=preserved; Domain=localhost; Path=/\r\nSet-Cookie: second=value\r\nConnection: close\r\n\r\n{body}",
             body.len()
         );
         socket.write_all(response.as_bytes()).await.unwrap();
+        String::from_utf8(request).unwrap()
     });
     (domain, server)
 }
@@ -51,18 +52,21 @@ async fn local_api_reply(
     body: serde_json::Value,
 ) -> Result<ApiResponse, NcmError> {
     let (domain, server) = local_api_server(http_status, body).await;
-    let result = create_client(None)
-        .request(
-            "/api/song/enhance/player/url/v1",
-            serde_json::json!({"ids": "[1]", "level": "lossless"}),
-            ncm_api_rs::RequestOption {
-                domain: Some(domain),
-                crypto: ncm_api_rs::CryptoType::Api,
-                ..Default::default()
-            },
-        )
+    let result = ApiClient::new(None)
+        .unwrap()
+        .song_url_v1(&Query {
+            domain: Some(domain),
+            ..Query::new().param("id", "1").param("level", "lossless")
+        })
         .await;
-    server.await.unwrap();
+    let request = server.await.unwrap();
+    assert!(request.starts_with("POST /eapi/song/enhance/player/url/v1 HTTP/1.1\r\n"));
+    let form = request.split_once("\r\n\r\n").unwrap().1;
+    let encrypted = form.strip_prefix("params=").unwrap();
+    let (path, data) = ncm_api_rs::crypto::eapi_req_decrypt(encrypted).unwrap();
+    assert_eq!(path, "/api/song/enhance/player/url/v1");
+    assert_eq!(data["ids"], "[1]");
+    assert_eq!(data["level"], "lossless");
     result
 }
 
@@ -78,7 +82,10 @@ async fn api_risk_response_preserves_http_status_body_cookie_and_message() {
         assert_eq!(response.status, 200);
         assert_eq!(response.body, body);
         assert_eq!(response.code(), Some(-460));
-        assert_eq!(response.cookie, ["fixture=preserved"]);
+        assert_eq!(
+            response.cookie,
+            ["fixture=preserved; Path=/", "second=value"]
+        );
         let error = MusicApi::request_with_code(std::future::ready(Ok(response)))
             .await
             .unwrap_err();
@@ -131,48 +138,70 @@ async fn api_success_and_qr_progress_keep_http_status_separate() {
 }
 
 #[tokio::test]
-async fn sdk_email_login_does_not_replace_error_body_or_http_status() {
+async fn cellphone_login_preserves_error_body_and_http_status() {
     let body = serde_json::json!({"code": 502, "message": "原始登录错误", "trace": "preserve"});
     let (domain, server) = local_api_server(401, body.clone()).await;
-    let response = create_client(None)
-        .login(&Query {
+    let response = ApiClient::new(None)
+        .unwrap()
+        .login_cellphone(&Query {
             domain: Some(domain),
             ..Query::new()
+                .param("phone", "10000000000")
+                .param("captcha", "123456")
         })
         .await
         .unwrap();
-    server.await.unwrap();
+    let request = server.await.unwrap();
+    assert!(request.starts_with("POST /weapi/w/login/cellphone HTTP/1.1\r\n"));
     assert_eq!(response.status, 401);
     assert_eq!(response.body, body);
 }
 
 #[tokio::test]
-async fn sdk_multi_step_requests_return_the_first_business_failure() {
-    for endpoint in 0..5 {
+async fn desktop_compatibility_endpoints_preserve_business_failure() {
+    for (endpoint, path) in [
+        "/weapi/pc/page/rcmd/resource/show",
+        "/weapi/pc/personal/page/playlist/rcmd",
+        "/weapi/pc/customize/block/page",
+        "/weapi/msg/count/clear",
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let body = serde_json::json!({"code": -460, "message": "保留中途失败的原文"});
         let (domain, server) = local_api_server(200, body.clone()).await;
-        // 显式本地代理也拦住潜在的后续请求，测试永远不会连接外部上传服务。
-        let client = ApiClient::with_proxy(None, &domain).unwrap();
+        let client = ApiClient::new(None).unwrap();
         let query = Query {
             domain: Some(domain),
             ..Query::new()
         };
         let response = match endpoint {
-            0 => client.avatar_upload(&query, Vec::new()).await,
-            1 => {
-                client
-                    .voice_upload(&query, "fixture.wav", Vec::new(), None)
-                    .await
-            }
-            2 => client.playlist_track_all(&query).await,
-            3 => client.song_url_v1_302(&query).await,
-            _ => client.verify_get_qr(&query).await,
+            0 => client.pc_rcmd_resource_show(&query).await,
+            1 => client.personal_page_playlist_rcmd(&query).await,
+            2 => client.customize_block_page(&query).await,
+            _ => client.msg_count_clear(&query).await,
         }
         .unwrap();
-        server.await.unwrap();
+        let request = server.await.unwrap();
+        assert!(request.starts_with(&format!("POST {path} HTTP/1.1\r\n")));
         assert_eq!(response.status, 200);
         assert_eq!(response.body, body);
     }
+}
+
+#[test]
+fn cellphone_login_credentials_use_mutually_exclusive_fields() {
+    use super::endpoints::cellphone_payload;
+
+    let password = Query::new().param("password", "password");
+    let payload = cellphone_payload(&password);
+    assert_eq!(payload["password"], "5f4dcc3b5aa765d61d8327deb882cf99");
+    assert_eq!(payload["rememberLogin"], "true");
+    assert!(payload.get("captcha").is_none());
+
+    let payload = cellphone_payload(&password.param("captcha", "012345"));
+    assert_eq!(payload["captcha"], "012345");
+    assert!(payload.get("password").is_none());
 }
 
 #[test]
@@ -240,15 +269,10 @@ fn direct_http_clients_ignore_proxy_environment() {
         let (domain, server) = local_api_server(200, body.clone()).await;
         let response = api
             .client
-            .request(
-                "/api/test",
-                serde_json::json!({}),
-                ncm_api_rs::RequestOption {
-                    domain: Some(domain),
-                    crypto: ncm_api_rs::CryptoType::Api,
-                    ..Default::default()
-                },
-            )
+            .user_account(&Query {
+                domain: Some(domain),
+                ..Query::new()
+            })
             .await
             .unwrap();
         assert_eq!(response.status, 200);
@@ -466,7 +490,7 @@ fn radar_playlists_can_parse_real_results() {
 fn featured_activities_can_parse_real_results() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let activities = runtime
-        .block_on(MusicApi::featured_activities(create_client(None)))
+        .block_on(MusicApi::featured_activities(ApiClient::new(None).unwrap()))
         .expect("精选活动失败");
     assert!(!activities.is_empty());
     for activity in &activities {
@@ -480,7 +504,7 @@ fn featured_activities_can_parse_real_results() {
 fn homepage_blocks_can_parse_real_results() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let blocks = runtime
-        .block_on(MusicApi::homepage_blocks(create_client(None)))
+        .block_on(MusicApi::homepage_blocks(ApiClient::new(None).unwrap()))
         .expect("首页区块失败");
     assert!(!blocks.is_empty());
     let card_block = blocks

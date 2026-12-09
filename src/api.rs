@@ -1,4 +1,6 @@
+mod client;
 mod comment;
+mod endpoints;
 mod heart;
 mod message;
 mod playlist;
@@ -10,9 +12,10 @@ mod tests;
 
 use std::{sync::Arc, time::Duration};
 
+pub use client::ApiClient;
+use client::ResponseExt;
 use gpui::Global;
-pub use ncm_api_rs::ApiClient;
-use ncm_api_rs::{ApiResponse, NcmError, Query, create_client};
+use ncm_api_rs::{ApiResponse, NcmError, Query};
 use tokio::runtime::Runtime;
 
 use crate::models::{UserProfile, VipInfo};
@@ -36,8 +39,7 @@ impl From<String> for RequestError {
 pub struct MusicApi {
     pub client: ApiClient,
     pub runtime: Runtime,
-    /// 当前登录会话的 Cookie 串。SDK 的客户端不暴露原始 Cookie，写评论要从中
-    /// 取 csrf，只能在这里留一份；登录 / 登出时同步更新。
+    /// 当前登录会话的 Cookie 串，供写评论提取 csrf 和持久化会话使用。
     pub cookie: Option<String>,
     pub session_generation: u64,
     http: Arc<reqwest_client::ReqwestClient>,
@@ -49,7 +51,7 @@ impl Global for MusicApi {}
 impl MusicApi {
     pub fn set_session(&mut self, cookie: Option<String>) {
         self.session_generation = self.session_generation.wrapping_add(1);
-        self.client = create_client(cookie.clone());
+        self.client = self.client.with_session(cookie.clone());
         self.cookie = cookie;
     }
 
@@ -108,7 +110,7 @@ impl MusicApi {
             Arc::new(reqwest_client::ReqwestClient::from(image_http))
         };
         Ok(Self {
-            client: create_client(cookie.clone()),
+            client: ApiClient::new(cookie.clone())?,
             cookie,
             session_generation: 0,
             runtime,

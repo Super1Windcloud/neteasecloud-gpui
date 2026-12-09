@@ -13,8 +13,7 @@ gpui-kit = { version = "=0.12.0", default-features = false, features = [
     "gpui-fast",
     "x11",
 ] }
-# 跟踪 fork 的默认分支，实际构建提交由 Cargo.lock 记录。
-ncm-api-rs = { git = "https://github.com/AMagicPear/ncm-api-rs.git" }
+ncm-api-rs = { git = "https://github.com/SPlayer-Dev/ncm-api-rs", tag = "v0.1.0" }
 tokio = { version = "1", features = ["full"] }
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }
@@ -31,6 +30,8 @@ tracing-subscriber = "0.3"
 # 用于随机播放；gpui 依赖同一版本
 rand = "0.9"
 sha2 = "0.11"
+# 网易云的密码登录接口要求传 MD5 摘要。
+md-5 = "0.10"
 hex = "0.4"
 # 解析网页「点击打开客户端」按钮的 orpheus:// 唤起链接（base64 载荷）。
 base64 = "0.22"

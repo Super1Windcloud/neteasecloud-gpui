@@ -1,6 +1,8 @@
 use std::{collections::BTreeMap, time::Duration};
 
-use ncm_api_rs::{ApiClient, ApiResponse, Query};
+use ncm_api_rs::{ApiResponse, Query};
+
+use crate::api::ApiClient;
 
 pub enum QrStatus {
     Expired,
@@ -45,7 +47,7 @@ pub async fn qr_check(client: &ApiClient, key: &str) -> Result<QrStatus, String>
     parse_qr_status(response)
 }
 
-/// 手机号登录凭据：验证码或密码（明文，SDK 内部做 MD5）。
+/// 手机号登录凭据。密码在构造请求时转换成 MD5 摘要。
 pub enum PhoneSecret {
     Captcha(String),
     Password(String),
@@ -65,7 +67,7 @@ pub async fn send_captcha(client: &ApiClient, phone: &str) -> Result<(), String>
 
 /// 手机号登录（验证码或密码），成功返回登录 Cookie。
 ///
-/// SDK fork 的 `login_cellphone` 在验证码模式只发送 `captcha`，密码模式发送 `password`。
+/// 验证码模式发送 `captcha`，密码模式发送 `password`，两种字段互斥。
 pub async fn phone_login(
     client: &ApiClient,
     phone: &str,
@@ -254,7 +256,7 @@ mod tests {
     #[ignore = "需要网络连接，只请求未授权二维码，不使用账号凭据"]
     fn qr_endpoint_returns_pending_login() {
         tokio::runtime::Runtime::new().unwrap().block_on(async {
-            let client = ncm_api_rs::create_client(None);
+            let client = ApiClient::new(None).unwrap();
             let key = qr_key(&client).await.expect("获取二维码 key 失败");
             assert!(matches!(
                 qr_check(&client, &key).await.unwrap(),
