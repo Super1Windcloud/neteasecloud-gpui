@@ -25,32 +25,14 @@ require(entry);
 // CLI 子进程共用配置和令牌文件。串行运行，避免同时刷新同一份会话。
 static CLI_PROCESS: Mutex<()> = Mutex::const_new(());
 
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub(crate) enum Kind {
-    Song,
-    Playlist,
-}
-
-impl Kind {
-    fn command(self) -> &'static str {
-        match self {
-            Self::Song => "song",
-            Self::Playlist => "playlist",
-        }
-    }
-}
-
-pub(crate) struct Item {
-    pub name: String,
-    pub subtitle: String,
-    kind: Kind,
+struct SearchSong {
     encrypted_id: Option<String>,
     original_id: Option<String>,
     playable: bool,
 }
 
-impl Item {
-    pub fn play_command(&self) -> Option<Vec<String>> {
+impl SearchSong {
+    fn play_command(&self) -> Option<Vec<String>> {
         if !self.playable {
             return None;
         }
@@ -58,7 +40,7 @@ impl Item {
         let encrypted_id = self.encrypted_id.as_ref()?;
         Some(vec![
             "play".into(),
-            format!("--{}", self.kind.command()),
+            "--song".into(),
             "--encrypted-id".into(),
             encrypted_id.clone(),
             "--original-id".into(),
@@ -129,28 +111,22 @@ impl OfficialCli {
             .ok_or_else(|| "官方 CLI 未返回扫码链接，请重新检测登录状态".into())
     }
 
-    pub async fn search(&self, kind: Kind, keyword: &str) -> Result<Vec<Item>, String> {
-        self.browse(
-            kind,
-            &[
+    async fn search_songs(&self, keyword: &str) -> Result<Vec<SearchSong>, String> {
+        let response = self
+            .json(&[
+                "--output",
+                "json",
                 "search",
-                kind.command(),
+                "song",
                 "--keyword",
                 keyword,
                 "--limit",
                 "30",
                 "--userInput",
-                &format!(
-                    "搜索{}：{keyword}",
-                    if kind == Kind::Song {
-                        "单曲"
-                    } else {
-                        "歌单"
-                    }
-                ),
-            ],
-        )
-        .await
+                &format!("搜索单曲：{keyword}"),
+            ])
+            .await?;
+        parse_songs(&response)
     }
 
     pub(crate) async fn play_song(&self, song: &Song) -> Result<(), String> {
@@ -159,7 +135,7 @@ impl OfficialCli {
             None => song.name.clone(),
         };
         let original_id = song.id.to_string();
-        let items = self.search(Kind::Song, &keyword).await?;
+        let items = self.search_songs(&keyword).await?;
         let item = items
             .iter()
             .find(|item| item.original_id.as_deref() == Some(original_id.as_str()))
@@ -168,14 +144,6 @@ impl OfficialCli {
             .play_command()
             .ok_or("官方 CLI 返回的这首歌不可播放或缺少加密 ID")?;
         self.control(&command).await
-    }
-
-    pub async fn browse(&self, kind: Kind, args: &[&str]) -> Result<Vec<Item>, String> {
-        // 在动态命令前指定全局输出格式，兼容带有自身选项的子命令。
-        let mut command = vec!["--output", "json"];
-        command.extend_from_slice(args);
-        let json = self.json(&command).await?;
-        parse_items(kind, &json)
     }
 
     pub async fn control(&self, args: &[String]) -> Result<(), String> {
@@ -431,24 +399,17 @@ fn cli_failure(body: &Value) -> String {
     }
 }
 
-fn parse_items(kind: Kind, json: &Value) -> Result<Vec<Item>, String> {
-    let field = match kind {
-        Kind::Song => "songs",
-        Kind::Playlist => "playlists",
-    };
+fn parse_songs(json: &Value) -> Result<Vec<SearchSong>, String> {
     let mut node = json;
     for _ in 0..5 {
         if let Some(items) = node.as_array() {
-            let parsed: Vec<_> = items
-                .iter()
-                .filter_map(|row| parse_item(kind, row))
-                .collect();
+            let parsed: Vec<_> = items.iter().filter_map(parse_song).collect();
             if parsed.is_empty() && !items.is_empty() {
-                return Err("官方 CLI 返回了无法识别的曲目或歌单".into());
+                return Err("官方 CLI 返回了无法识别的曲目".into());
             }
             return Ok(parsed);
         }
-        let Some(next) = [field, "records", "items", "list", "data", "result"]
+        let Some(next) = ["songs", "records", "items", "list", "data", "result"]
             .into_iter()
             .find_map(|key| {
                 node.get(key)
@@ -462,7 +423,7 @@ fn parse_items(kind: Kind, json: &Value) -> Result<Vec<Item>, String> {
     Err("官方 CLI 返回的列表格式无法识别".into())
 }
 
-fn parse_item(kind: Kind, row: &Value) -> Option<Item> {
+fn parse_song(row: &Value) -> Option<SearchSong> {
     let name = row["name"]
         .as_str()
         .or_else(|| row["title"].as_str())?
@@ -487,35 +448,11 @@ fn parse_item(kind: Kind, row: &Value) -> Option<Item> {
         .into_iter()
         .filter_map(Value::as_str)
         .find(|id| id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
-        .map(str::to_owned)
-        .or_else(|| match kind {
-            Kind::Playlist => original_id.clone(),
-            Kind::Song => None,
-        });
-    let subtitle = row["artists"]
-        .as_array()
-        .map(|artists| {
-            artists
-                .iter()
-                .filter_map(|artist| artist.as_str().or_else(|| artist["name"].as_str()))
-                .collect::<Vec<_>>()
-                .join(" / ")
-        })
-        .or_else(|| {
-            row["artist"]
-                .as_str()
-                .or_else(|| row["artists"].as_str())
-                .or_else(|| row["creator"]["nickname"].as_str())
-                .map(str::to_owned)
-        })
-        .unwrap_or_default();
+        .map(str::to_owned);
     let playable = row["visible"].as_bool() != Some(false)
         && row["plLevel"].as_str() != Some("none")
         && row["playFlag"].as_bool() != Some(false);
-    Some(Item {
-        name: name.to_owned(),
-        subtitle,
-        kind,
+    Some(SearchSong {
         encrypted_id,
         original_id,
         playable,
@@ -585,8 +522,7 @@ mod tests {
             {"id": "1CE4E2A5D6869390649E6FF192436A5F", "originalId": 732, "name": "下架", "visible": false},
             {"id": 733, "name": "缺加密 ID"}
         ]}});
-        let items = parse_items(Kind::Song, &response).unwrap();
-        assert_eq!(items[0].subtitle, "艺人");
+        let items = parse_songs(&response).unwrap();
         assert_eq!(
             items[0].play_command().unwrap(),
             [
@@ -600,23 +536,6 @@ mod tests {
         );
         assert!(items[1].play_command().is_none());
         assert!(items[2].play_command().is_none());
-
-        let playlists = parse_items(
-            Kind::Playlist,
-            &json!({"playlists": [{"id": 879, "name": "歌单"}]}),
-        )
-        .unwrap();
-        assert_eq!(
-            playlists[0].play_command().unwrap(),
-            [
-                "play",
-                "--playlist",
-                "--encrypted-id",
-                "879",
-                "--original-id",
-                "879"
-            ]
-        );
     }
 
     #[cfg(unix)]
@@ -704,12 +623,7 @@ printf '%s\n' '{"success":false,"message":"请求总量超限"}'
         .unwrap();
         assert!(output.status.success());
         assert!(cli.login_status().await.unwrap() == LoginStatus::Ready);
-        assert!(
-            cli.search(Kind::Song, "中 文 ; $HOME")
-                .await
-                .unwrap()
-                .is_empty()
-        );
+        assert!(cli.search_songs("中 文 ; $HOME").await.unwrap().is_empty());
         let error = cli.control(&["pause".into()]).await.unwrap_err();
         assert!(error.contains("额度"));
     }

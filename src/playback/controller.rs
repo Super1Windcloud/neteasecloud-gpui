@@ -1,3 +1,4 @@
+mod backend;
 mod heart;
 mod relay;
 pub(crate) use heart::HeartSession;
@@ -14,7 +15,7 @@ use super::{
 use crate::{
     api::MusicApi,
     models::{AudioQualityLevel, PlayMode, Song},
-    persistence::{Persistence, PlaybackState},
+    persistence::{MusicBackendPreference, Persistence, PlaybackBackend, PlaybackState},
 };
 use gpui::{App, Context, EventEmitter, ReadGlobal, Window};
 use rand::seq::SliceRandom;
@@ -47,7 +48,10 @@ pub struct PlaybackController {
     heart_waiting: bool,
     heart_continue: bool,
     engine: PlayerEngine,
+    preference: MusicBackendPreference,
+    preference_saving: bool,
     relay: Option<CliRelay>,
+    cli_stopping: Option<tokio::sync::watch::Receiver<bool>>,
     /// 当前播放列表。它是一份自己的顺序，和任何页面上的歌单互不影响：
     /// 换来源、洗牌、插入歌曲都只改这里，页面歌单的排序或过滤不会带走播放。
     queue: Vec<Song>,
@@ -96,7 +100,10 @@ impl PlaybackController {
             heart_waiting: false,
             heart_continue: false,
             engine: PlayerEngine::default(),
+            preference: MusicBackendPreference::default(),
+            preference_saving: false,
             relay: None,
+            cli_stopping: None,
             queue: Vec::new(),
             queue_order: Vec::new(),
             queue_cursor: None,
@@ -134,11 +141,13 @@ impl PlaybackController {
     pub fn new(
         window: &Window,
         persistence: Persistence,
-        cli_relay_path: Option<&str>,
+        preference: MusicBackendPreference,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut this = Self::with_persistence(persistence);
-        this.relay = cli_relay_path.map(CliRelay::new);
+        this.relay = (preference.backend() == PlaybackBackend::Cli)
+            .then(|| CliRelay::new(&preference.cli_path));
+        this.preference = preference;
         if let Some(cache) = this.persistence.load_playback() {
             let position = cache.position;
             this.restore_list(cache);
@@ -164,7 +173,7 @@ impl PlaybackController {
                 })
                 .detach();
                 cx.observe_self(|this, cx| {
-                    if this.uses_cli_playback() || MusicApi::official_enabled(cx) {
+                    if this.backend() != PlaybackBackend::Builtin {
                         if let Some(media) = &mut this.system_media {
                             media.clear();
                         }
@@ -196,7 +205,7 @@ impl PlaybackController {
     }
 
     fn handle_media_event(&mut self, event: MediaControlEvent, cx: &mut Context<Self>) {
-        if (MusicApi::official_enabled(cx) || self.uses_cli_playback())
+        if self.backend() != PlaybackBackend::Builtin
             && !matches!(event, MediaControlEvent::Raise | MediaControlEvent::Quit)
         {
             return;
@@ -259,26 +268,6 @@ impl PlaybackController {
         self.state.loading = false;
         self.state.buffering = false;
         self.state.error = None;
-    }
-
-    pub(crate) fn suspend_for_official(&mut self, cx: &mut Context<Self>) {
-        let position = if self.engine.has_source() {
-            self.engine.position().min(self.state.duration)
-        } else {
-            self.state.position
-        };
-        self.cancel_heart_request();
-        self.stop_cli_playback(cx);
-        self.stop_audio();
-        self.state.position = position;
-        self.save_cache();
-        self.publish(cx, PlaybackEvent::SnapshotChanged);
-    }
-
-    pub(crate) fn restore_after_official(&mut self, cx: &mut Context<Self>) {
-        if let Some(song) = self.current_list_song() {
-            self.load_song(song, self.state.position, false, cx);
-        }
     }
 
     pub fn snapshot(&self) -> &PlaybackSnapshot {
@@ -478,7 +467,9 @@ impl PlaybackController {
         let cache = self.audio_cache.clone();
         let directory = self.persistence.audio_cache_directory();
         let pending = pending.map(CancelAudioOnDrop);
+        let stopping = self.cli_stopping.clone();
         api.runtime.spawn(async move {
+            Self::wait_for_cli_stop(stopping).await;
             if let Some(mut pending) = pending
                 && let Ok(Ok(audio)) = (&mut pending.0).await
             {
@@ -693,15 +684,21 @@ impl PlaybackController {
         self.state.buffering = false;
         self.state.actual_quality = None;
         self.state.error = None;
-        if MusicApi::official_enabled(cx) {
-            return;
-        }
         self.play_when_ready = play;
-        if self.relay.is_some() {
+        if self.backend() != PlaybackBackend::Builtin {
             self.cancel_preload();
             if play {
-                self.state.loading = true;
-                self.dispatch_cli(RelayCommand::Play(Box::new(song)), cx);
+                match self.backend() {
+                    PlaybackBackend::Cli => {
+                        self.state.loading = true;
+                        self.dispatch_cli(RelayCommand::Play(Box::new(song)), cx);
+                    }
+                    PlaybackBackend::NetEase => {
+                        self.play_when_ready = false;
+                        self.handoff_to_netease(song.id, cx);
+                    }
+                    PlaybackBackend::Builtin => unreachable!(),
+                }
             }
             self.save_cache();
             self.publish(cx, PlaybackEvent::SnapshotChanged);
@@ -798,12 +795,18 @@ impl PlaybackController {
     }
 
     pub fn resume(&mut self, cx: &mut Context<Self>) {
-        if MusicApi::official_enabled(cx) {
-            return;
-        }
-        if self.relay.is_some() {
-            self.request_cli_play_state(true, cx);
-            return;
+        match self.backend() {
+            PlaybackBackend::NetEase => {
+                if let Some(song) = self.state.current_song.clone() {
+                    self.load_song(song, self.state.position, true, cx);
+                }
+                return;
+            }
+            PlaybackBackend::Cli => {
+                self.request_cli_play_state(true, cx);
+                return;
+            }
+            PlaybackBackend::Builtin => {}
         }
         if self.state.heart_loading && !self.heart_active() && !self.heart_continue {
             self.heart_waiting = true;
@@ -826,11 +829,12 @@ impl PlaybackController {
                 self.state.buffering = self.engine.buffering();
             } else if let Some(song) = self.state.current_song.clone() {
                 // 停摆或地址过期保留进度重建；播完或报错仍沿用原来的定位规则。
-                let position = if unusable || self.state.error.is_some() {
-                    self.state.position
-                } else {
-                    Duration::ZERO
-                };
+                let position =
+                    if unusable || !self.engine.has_source() || self.state.error.is_some() {
+                        self.state.position
+                    } else {
+                        Duration::ZERO
+                    };
                 self.load_song(song, position, true, cx);
                 return;
             }
@@ -891,9 +895,6 @@ impl PlaybackController {
     }
 
     fn change_song(&mut self, direction: isize, cx: &mut Context<Self>) {
-        if MusicApi::official_enabled(cx) {
-            return;
-        }
         if self.state.heart_loading && !self.heart_active() {
             self.cancel_heart();
         }
@@ -960,9 +961,6 @@ impl PlaybackController {
 
     /// 所有模式共用的入口；Heart 的资格检查和异步推荐也由控制器负责。
     pub fn set_mode(&mut self, mode: PlayMode, cx: &mut Context<Self>) {
-        if MusicApi::official_enabled(cx) {
-            return;
-        }
         if mode == PlayMode::Heart {
             if !self.heart_active() {
                 self.start_heart_mode(cx);
@@ -1016,7 +1014,7 @@ impl PlaybackController {
     }
 
     fn tick(&mut self, cx: &mut Context<Self>) {
-        if self.relay.is_some() {
+        if self.backend() != PlaybackBackend::Builtin {
             return;
         }
         if let Some(error) = self.engine.error() {

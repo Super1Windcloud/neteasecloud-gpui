@@ -7,9 +7,8 @@ use gpui_kit::base::{Button, ColorTokens, History, Scrollbar, ScrollbarMode, The
 use gpui_kit::component::Sizable;
 use gpui_kit::component::avatar::Avatar;
 
-use super::official::{BackendChanged, OfficialPage};
+use super::official::OfficialPage;
 use super::{HEADER_HEIGHT, HEADER_TOP_INSET, hover_icon, mini_and_window_buttons};
-use crate::api::MusicApi;
 use crate::models::{Playlist, Song};
 use crate::playback::PlaybackController;
 use crate::state::{
@@ -70,7 +69,6 @@ pub struct MainContent {
     _search_subscription: Subscription,
     _playlist_subscription: Subscription,
     _recommend_subscription: Subscription,
-    _backend_subscription: Subscription,
 }
 
 impl EventEmitter<ContentLayoutChanged> for MainContent {}
@@ -189,14 +187,14 @@ impl MainContent {
             .collect();
         let mut history = History::new();
         history.push(ContentPage::Recommend);
-        if !MusicApi::official_enabled(cx) && !user_profile.read(cx).loading {
+        if !user_profile.read(cx).loading {
             playback.update(cx, |playback, cx| {
                 playback.validate_heart_account(user_profile.read(cx).profile.user_id, cx)
             });
         }
         let account_playback = playback.clone();
         let user_profile_subscription = cx.observe(&user_profile, move |this, account, cx| {
-            if !MusicApi::official_enabled(cx) && !account.read(cx).loading {
+            if !account.read(cx).loading {
                 account_playback.update(cx, |playback, cx| {
                     playback.validate_heart_account(account.read(cx).profile.user_id, cx)
                 });
@@ -214,36 +212,6 @@ impl MainContent {
             }
             cx.notify();
         });
-        let backend_subscription =
-            cx.subscribe(&official, |this, official, _: &BackendChanged, cx| {
-                if MusicApi::official_enabled(cx) {
-                    if let Some(handle) = this.login_window.take() {
-                        let _ = handle.update(cx, |_, window, _| window.remove_window());
-                    }
-                    this.playback.update(cx, |playback, cx| {
-                        playback.suspend_for_official(cx);
-                        playback.set_cli_relay(None);
-                    });
-                } else {
-                    this.user_profile
-                        .update(cx, AccountState::restore_legacy_session);
-                    let account = this.user_profile.read(cx);
-                    let known_user = (!account.loading).then_some(account.profile.user_id);
-                    let relay_path = official.read(cx).relay_path().map(str::to_owned);
-                    this.playback.update(cx, |playback, cx| {
-                        playback.suspend_for_official(cx);
-                        playback.set_cli_relay(relay_path.as_deref());
-                        if let Some(user_id) = known_user {
-                            playback.validate_heart_account(user_id, cx);
-                        }
-                        playback.restore_after_official(cx);
-                    });
-                    this.revalidate(this.active_page, cx);
-                }
-                cx.emit(ContentLayoutChanged);
-                cx.notify();
-            });
-
         Self {
             active_page: ContentPage::Recommend,
             history,
@@ -278,7 +246,6 @@ impl MainContent {
             _search_subscription: search_subscription,
             _playlist_subscription: playlist_subscription,
             _recommend_subscription: recommend_subscription,
-            _backend_subscription: backend_subscription,
         }
     }
 
@@ -748,7 +715,7 @@ impl MainContent {
 impl Render for MainContent {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = Theme::global(cx).tokens.colors;
-        if MusicApi::official_enabled(cx) || self.official.read(cx).settings_open() {
+        if self.official.read(cx).settings_open() {
             return div()
                 .size_full()
                 .flex()

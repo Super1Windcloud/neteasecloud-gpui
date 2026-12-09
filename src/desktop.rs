@@ -208,9 +208,6 @@ fn install_dock_menu(
         let playback = playback.clone();
         let library = library.clone();
         move |_: &ToggleLike, cx: &mut App| {
-            if MusicApi::official_enabled(cx) {
-                return;
-            }
             let Some(song) = playback.read(cx).snapshot().current_song.clone() else {
                 return;
             };
@@ -417,9 +414,6 @@ fn parse_orpheus_url(url: &str) -> Option<OrpheusTarget> {
 
 /// 处理系统转来的 orpheus:// 唤起：解析出目标，后台取回数据后立即播放，并把窗口带回前台。
 pub fn handle_open_urls(urls: Vec<String>, cx: &mut App) {
-    if MusicApi::official_enabled(cx) {
-        return;
-    }
     let mut targets = Vec::new();
     for url in urls {
         match parse_orpheus_url(&url) {
@@ -474,13 +468,9 @@ fn play_orpheus_target(target: OrpheusTarget, playback: Entity<PlaybackControlle
                 return;
             }
         };
-        playback.update(cx, |playback, cx| {
-            if !MusicApi::official_enabled(cx) {
-                match target {
-                    OrpheusTarget::Song(id) => playback.play_list(0, songs, id, cx),
-                    OrpheusTarget::Playlist(id) => playback.play_list_from_start(id, songs, cx),
-                }
-            }
+        playback.update(cx, |playback, cx| match target {
+            OrpheusTarget::Song(id) => playback.play_list(0, songs, id, cx),
+            OrpheusTarget::Playlist(id) => playback.play_list_from_start(id, songs, cx),
         });
     })
     .detach();

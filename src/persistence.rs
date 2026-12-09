@@ -55,14 +55,44 @@ pub enum AppearancePreference {
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub(crate) struct MusicBackendPreference {
-    pub official_enabled: bool,
-    pub cli_playback: bool,
+    official_enabled: bool,
+    cli_playback: bool,
     pub cli_path: String,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum PlaybackBackend {
+    #[default]
+    Builtin,
+    Cli,
+    NetEase,
+}
+
+impl PlaybackBackend {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Builtin => "内置播放器",
+            Self::Cli => "ncm-cli",
+            Self::NetEase => "网易云客户端",
+        }
+    }
+}
+
 impl MusicBackendPreference {
-    pub(crate) fn relay_path(&self) -> Option<&str> {
-        (self.cli_playback && !self.official_enabled).then_some(self.cli_path.as_str())
+    // 沿用已发布版本的设置字段，两个字段同时为 true 时沿用官方模式优先。
+    pub(crate) fn backend(&self) -> PlaybackBackend {
+        if self.official_enabled {
+            PlaybackBackend::NetEase
+        } else if self.cli_playback {
+            PlaybackBackend::Cli
+        } else {
+            PlaybackBackend::Builtin
+        }
+    }
+
+    pub(crate) fn set_backend(&mut self, backend: PlaybackBackend) {
+        self.official_enabled = backend == PlaybackBackend::NetEase;
+        self.cli_playback = backend == PlaybackBackend::Cli;
     }
 }
 
@@ -457,12 +487,11 @@ mod tests {
     }
 
     #[test]
-    fn music_backend_defaults_to_builtin_and_respects_a_saved_official_choice() {
+    fn playback_backend_reads_legacy_settings_and_round_trips_modes() {
         let directory = tempfile::tempdir().unwrap();
         let store = Persistence::at(directory.path().join("data"));
         let default = store.load_music_backend().unwrap();
-        assert!(!default.official_enabled);
-        assert_eq!(default.relay_path(), None);
+        assert_eq!(default.backend(), PlaybackBackend::Builtin);
         assert!(default.cli_path.is_empty());
         fs::create_dir_all(&store.directory).unwrap();
         fs::write(
@@ -470,26 +499,19 @@ mod tests {
             r#"{"official_enabled":false,"cli_path":"/some/ncm-cli"}"#,
         )
         .unwrap();
-        assert_eq!(store.load_music_backend().unwrap().relay_path(), None);
-        let saved = MusicBackendPreference {
-            official_enabled: true,
-            cli_path: "/some/ncm-cli".into(),
-            ..Default::default()
-        };
-        store.save_music_backend(&saved).unwrap();
-        let restored = store.load_music_backend().unwrap();
-        assert!(restored.official_enabled);
-        assert_eq!(restored.cli_path, saved.cli_path);
-        let relay = MusicBackendPreference {
-            official_enabled: false,
-            cli_playback: true,
-            ..saved
-        };
-        store.save_music_backend(&relay).unwrap();
-        assert_eq!(
-            store.load_music_backend().unwrap().relay_path(),
-            Some("/some/ncm-cli")
-        );
+        let mut saved = store.load_music_backend().unwrap();
+        assert_eq!(saved.backend(), PlaybackBackend::Builtin);
+        for mode in [
+            PlaybackBackend::NetEase,
+            PlaybackBackend::Cli,
+            PlaybackBackend::Builtin,
+        ] {
+            saved.set_backend(mode);
+            store.save_music_backend(&saved).unwrap();
+            let restored = store.load_music_backend().unwrap();
+            assert_eq!(restored.backend(), mode);
+            assert_eq!(restored.cli_path, "/some/ncm-cli");
+        }
         assert_eq!(store.load_session().unwrap(), None);
     }
 

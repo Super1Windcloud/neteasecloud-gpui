@@ -8,111 +8,111 @@ use super::ApiClient;
 
 impl ApiClient {
     pub(crate) async fn user_account(&self, query: &Query) -> Result<ApiResponse> {
-        self.sdk()?.user_account(query).await
+        self.sdk.user_account(query).await
     }
 
     pub(crate) async fn vip_info(&self, query: &Query) -> Result<ApiResponse> {
-        self.sdk()?.vip_info(query).await
+        self.sdk.vip_info(query).await
     }
 
     pub(crate) async fn login_qr_key(&self, query: &Query) -> Result<ApiResponse> {
-        self.sdk()?.login_qr_key(query).await
+        self.sdk.login_qr_key(query).await
     }
 
     pub(crate) async fn login_qr_check(&self, query: &Query) -> Result<ApiResponse> {
-        self.sdk()?.login_qr_check(query).await
+        self.sdk.login_qr_check(query).await
     }
 
     pub(crate) async fn captcha_sent(&self, query: &Query) -> Result<ApiResponse> {
-        self.sdk()?.captcha_sent(query).await
+        self.sdk.captcha_sent(query).await
     }
 
     pub(crate) async fn cloudsearch(&self, query: &Query) -> Result<ApiResponse> {
-        self.sdk()?.cloudsearch(query).await
+        self.sdk.cloudsearch(query).await
     }
 
     pub(crate) async fn song_detail(&self, query: &Query) -> Result<ApiResponse> {
-        self.sdk()?.song_detail(query).await
+        self.sdk.song_detail(query).await
     }
 
     pub(crate) async fn song_url_v1(&self, query: &Query) -> Result<ApiResponse> {
-        self.sdk()?.song_url_v1(query).await
+        self.sdk.song_url_v1(query).await
     }
 
     pub(crate) async fn song_red_count(&self, query: &Query) -> Result<ApiResponse> {
-        self.sdk()?.song_red_count(query).await
+        self.sdk.song_red_count(query).await
     }
 
     pub(crate) async fn lyric(&self, query: &Query) -> Result<ApiResponse> {
-        self.sdk()?.lyric(query).await
+        self.sdk.lyric(query).await
     }
 
     pub(crate) async fn like(&self, query: &Query) -> Result<ApiResponse> {
-        self.sdk()?.like(query).await
+        self.sdk.like(query).await
     }
 
     pub(crate) async fn likelist(&self, query: &Query) -> Result<ApiResponse> {
-        self.sdk()?.likelist(query).await
+        self.sdk.likelist(query).await
     }
 
     pub(crate) async fn playmode_intelligence_list(&self, query: &Query) -> Result<ApiResponse> {
-        self.sdk()?.playmode_intelligence_list(query).await
+        self.sdk.playmode_intelligence_list(query).await
     }
 
     pub(crate) async fn user_playlist(&self, query: &Query) -> Result<ApiResponse> {
-        self.sdk()?.user_playlist(query).await
+        self.sdk.user_playlist(query).await
     }
 
     pub(crate) async fn playlist_detail(&self, query: &Query) -> Result<ApiResponse> {
-        self.sdk()?.playlist_detail(query).await
+        self.sdk.playlist_detail(query).await
     }
 
     pub(crate) async fn playlist_create(&self, query: &Query) -> Result<ApiResponse> {
-        self.sdk()?.playlist_create(query).await
+        self.sdk.playlist_create(query).await
     }
 
     pub(crate) async fn playlist_tracks(&self, query: &Query) -> Result<ApiResponse> {
-        self.sdk()?.playlist_tracks(query).await
+        self.sdk.playlist_tracks(query).await
     }
 
     pub(crate) async fn comment_music(&self, query: &Query) -> Result<ApiResponse> {
-        self.sdk()?.comment_music(query).await
+        self.sdk.comment_music(query).await
     }
 
     pub(crate) async fn comment_playlist(&self, query: &Query) -> Result<ApiResponse> {
-        self.sdk()?.comment_playlist(query).await
+        self.sdk.comment_playlist(query).await
     }
 
     pub(crate) async fn comment(&self, query: &Query) -> Result<ApiResponse> {
-        self.sdk()?.comment(query).await
+        self.sdk.comment(query).await
     }
 
     pub(crate) async fn msg_private(&self, query: &Query) -> Result<ApiResponse> {
-        self.sdk()?.msg_private(query).await
+        self.sdk.msg_private(query).await
     }
 
     pub(crate) async fn msg_comments(&self, query: &Query) -> Result<ApiResponse> {
-        self.sdk()?.msg_comments(query).await
+        self.sdk.msg_comments(query).await
     }
 
     pub(crate) async fn msg_forwards(&self, query: &Query) -> Result<ApiResponse> {
-        self.sdk()?.msg_forwards(query).await
+        self.sdk.msg_forwards(query).await
     }
 
     pub(crate) async fn msg_notices(&self, query: &Query) -> Result<ApiResponse> {
-        self.sdk()?.msg_notices(query).await
+        self.sdk.msg_notices(query).await
     }
 
     pub(crate) async fn banner(&self, query: &Query) -> Result<ApiResponse> {
-        self.sdk()?.banner(query).await
+        self.sdk.banner(query).await
     }
 
     pub(crate) async fn homepage_block_page(&self, query: &Query) -> Result<ApiResponse> {
-        self.sdk()?.homepage_block_page(query).await
+        self.sdk.homepage_block_page(query).await
     }
 
     pub(crate) async fn recommend_songs(&self, query: &Query) -> Result<ApiResponse> {
-        self.sdk()?.recommend_songs(query).await
+        self.sdk.recommend_songs(query).await
     }
 
     pub(crate) async fn login_cellphone(&self, query: &Query) -> Result<ApiResponse> {
@@ -126,7 +126,7 @@ impl ApiClient {
                 )
                 .await;
         }
-        self.sdk()?.login_cellphone(query).await
+        self.sdk.login_cellphone(query).await
     }
 
     pub(crate) async fn msg_count_clear(&self, query: &Query) -> Result<ApiResponse> {
@@ -173,7 +173,7 @@ impl ApiClient {
     }
 
     async fn post_weapi(&self, path: &str, data: Value, query: &Query) -> Result<ApiResponse> {
-        self.sdk()?
+        self.sdk
             .request(
                 path,
                 data,

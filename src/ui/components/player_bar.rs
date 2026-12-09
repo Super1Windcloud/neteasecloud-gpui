@@ -7,6 +7,7 @@ use gpui::*;
 use gpui_kit::base::{Button, ColorTokens, Presence, Theme, Transition, transition};
 
 use super::balloon::{ARROW_HEIGHT, paint_balloon};
+use super::popover::SurfacePopover;
 use super::progress_bar::ProgressBar;
 use super::side_panel::{SidePanel, SidePanelContent};
 use super::volume_control::VolumeControl;
@@ -14,6 +15,7 @@ use super::{
     LAYER_PROGRESS_BAR, LAYER_QUEUE_HINT, Vinyl, artist_label, icon_hover_color, like_icon_path,
 };
 use crate::models::PlayMode;
+use crate::persistence::PlaybackBackend;
 use crate::playback::{PlaybackController, PlaybackEvent};
 use crate::state::library::MusicLibrary;
 use crate::state::song_counts::SongCounts;
@@ -56,6 +58,7 @@ pub struct PlayerBar {
     hovered_interaction: Option<(&'static str, usize)>,
     mini_vinyl: Entity<Vinyl>,
     quality_open: bool,
+    backend_open: bool,
     now_playing: Entity<NowPlaying>,
     side_panel: Entity<SidePanel>,
     /// 「已添加至播放列表」提示是否可见。
@@ -128,6 +131,7 @@ impl PlayerBar {
             hovered_interaction: None,
             mini_vinyl,
             quality_open: false,
+            backend_open: false,
             now_playing,
             side_panel,
             queue_hint_visible: false,
@@ -138,6 +142,106 @@ impl PlayerBar {
             _library_subscription: library_subscription,
             _now_playing_subscription: now_playing_subscription,
         }
+    }
+
+    fn backend_menu(&self, colors: ColorTokens, cx: &Context<Self>) -> impl IntoElement {
+        let playback = self.playback.read(cx);
+        let selected = playback.backend();
+        let was_open = self.backend_open;
+        let trigger = Button::new("player-backend-button")
+            .aria_label(format!("播放方式，{}", selected.label()))
+            .h(px(24.))
+            .px_2()
+            .gap_1()
+            .border_1()
+            .border_color(colors.border)
+            .rounded_md()
+            .text_size(px(12.))
+            .text_color(colors.muted_foreground)
+            .hover(|style| style.text_color(colors.foreground).bg(colors.muted))
+            .disabled(playback.preference_saving())
+            .child(selected.label())
+            .child(
+                svg()
+                    .path("icons/chevron_right.svg")
+                    .text_color(colors.muted_foreground)
+                    .size(px(14.))
+                    .with_transformation(Transformation::rotate(radians(
+                        std::f32::consts::FRAC_PI_2,
+                    ))),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    if this.backend_open == was_open && !this.playback.read(cx).preference_saving()
+                    {
+                        this.backend_open = !was_open;
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                }),
+            )
+            .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                if event.is_keyboard() {
+                    this.backend_open = !this.backend_open;
+                    cx.notify();
+                }
+                cx.stop_propagation();
+            }));
+
+        SurfacePopover::new("player-backend-menu", was_open, trigger)
+            .anchor(Anchor::BottomRight)
+            .offset(px(10.))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.backend_open = false;
+                cx.notify();
+            }))
+            .w(px(156.))
+            .flex()
+            .flex_col()
+            .p_1()
+            .border_1()
+            .border_color(colors.border)
+            .children(
+                [
+                    PlaybackBackend::Builtin,
+                    PlaybackBackend::Cli,
+                    PlaybackBackend::NetEase,
+                ]
+                .into_iter()
+                .map(|backend| {
+                    Button::new(backend.label())
+                        .aria_label(if backend == selected {
+                            format!("{}，当前选中", backend.label())
+                        } else {
+                            backend.label().into()
+                        })
+                        .w_full()
+                        .h(px(32.))
+                        .px_2()
+                        .justify_between()
+                        .rounded_md()
+                        .text_size(px(13.))
+                        .hover(|style| style.bg(colors.muted))
+                        .child(backend.label())
+                        .when(backend == selected, |item| {
+                            item.child(
+                                svg()
+                                    .path("icons/check.svg")
+                                    .size(px(14.))
+                                    .text_color(colors.primary),
+                            )
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.backend_open = false;
+                            this.playback.update(cx, |playback, cx| {
+                                playback.select_backend(backend, cx);
+                            });
+                            cx.notify();
+                            cx.stop_propagation();
+                        }))
+                }),
+            )
     }
 
     pub(in crate::ui) fn vinyl_overlay(&self, cx: &App) -> AnyElement {
@@ -425,7 +529,7 @@ impl Render for PlayerBar {
         let liked = song_id.is_some_and(|song_id| self.library.read(cx).is_liked(song_id));
         let counts = self.song_counts.read(cx).counts();
         let playback = self.playback.read(cx);
-        let cli_playback = playback.uses_cli_playback();
+        let builtin_playback = playback.backend() == PlaybackBackend::Builtin;
         let snapshot = playback.snapshot();
         let blocked_song_id = snapshot.blocked_song_id();
         let mode = snapshot.mode;
@@ -820,10 +924,8 @@ impl Render for PlayerBar {
                             .justify_end()
                             .gap(px(18.))
                             .text_color(colors.muted_foreground)
-                            .when(cli_playback, |tools| {
-                                tools.child(div().text_sm().child("CLI 播放"))
-                            })
-                            .when(!cli_playback, |tools| {
+                            .child(self.backend_menu(colors, cx))
+                            .when(builtin_playback, |tools| {
                                 tools.child(self.quality_popover(
                                     selected_quality,
                                     quality_label,
@@ -853,7 +955,7 @@ impl Render for PlayerBar {
                                     },
                                 )),
                             )
-                            .when(!cli_playback, |tools| {
+                            .when(builtin_playback, |tools| {
                                 tools.child(
                                     // 点音量图标时避免顺带收起歌词页。
                                     div()

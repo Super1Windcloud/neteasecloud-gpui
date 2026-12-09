@@ -11,7 +11,6 @@ use tokio::sync::watch;
 pub(super) struct CliRelay {
     cli: Result<OfficialCli, String>,
     has_track: bool,
-    stopping: Option<watch::Receiver<bool>>,
 }
 
 impl CliRelay {
@@ -19,7 +18,6 @@ impl CliRelay {
         Self {
             cli: OfficialCli::new(path),
             has_track: false,
-            stopping: None,
         }
     }
 }
@@ -30,20 +28,8 @@ pub(super) enum RelayCommand {
 }
 
 impl PlaybackController {
-    pub(crate) fn uses_cli_playback(&self) -> bool {
-        self.relay.is_some()
-    }
-
     pub(super) fn cli_has_track(&self) -> bool {
         self.relay.as_ref().is_some_and(|relay| relay.has_track)
-    }
-
-    pub(crate) fn set_cli_relay(&mut self, path: Option<&str>) {
-        if let (Some(relay), Some(path)) = (&mut self.relay, path) {
-            relay.cli = OfficialCli::new(path);
-        } else {
-            self.relay = path.map(CliRelay::new);
-        }
     }
 
     pub(super) fn request_cli_play_state(&mut self, playing: bool, cx: &mut Context<Self>) {
@@ -65,14 +51,12 @@ impl PlaybackController {
             return;
         };
         let cli = relay.cli.clone();
-        let mut stopping = relay.stopping.clone();
+        let stopping = self.cli_stopping.clone();
         let revision = self.state.revision;
         let starting = matches!(command, RelayCommand::Play(_));
         let playing = !matches!(command, RelayCommand::SetPlaying(false));
         let task = MusicApi::global(cx).runtime.spawn(async move {
-            if let Some(stopping) = &mut stopping {
-                let _ = stopping.wait_for(|stopped| *stopped).await;
-            }
+            Self::wait_for_cli_stop(stopping).await;
             let cli = cli?;
             match command {
                 RelayCommand::Play(song) => cli.play_song(&song).await,
@@ -135,15 +119,18 @@ impl PlaybackController {
         }
         let cli = relay.cli.clone();
         let (done, stopped) = watch::channel(false);
-        let previous = relay.stopping.replace(stopped);
+        let previous = self.cli_stopping.replace(stopped);
         MusicApi::global(cx).runtime.spawn(async move {
-            if let Some(mut previous) = previous {
-                let _ = previous.wait_for(|stopped| *stopped).await;
-            }
+            Self::wait_for_cli_stop(previous).await;
             if let Ok(cli) = cli {
                 let _ = cli.control(&["stop".into()]).await;
             }
             let _ = done.send(true);
         });
+    }
+    pub(super) async fn wait_for_cli_stop(stopping: Option<watch::Receiver<bool>>) {
+        if let Some(mut stopping) = stopping {
+            let _ = stopping.wait_for(|stopped| *stopped).await;
+        }
     }
 }
