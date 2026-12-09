@@ -24,7 +24,7 @@ use ui::{
     components::{PlayerBar, SidePanel, Toast, ToastHandle},
     events::{NavigationBus, NavigationBusHandle},
     now_playing::NowPlaying,
-    shell::{MainContent, MainWindow},
+    shell::{MainContent, MainWindow, OfficialPage},
     theme,
 };
 
@@ -38,8 +38,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         log::warn!("读取登录凭据失败：{error}");
         None
     });
-    let has_session = cookie.is_some();
-    let api = api::MusicApi::new(cookie)?;
+    let music_backend = persistence.load_music_backend().unwrap_or_else(|error| {
+        log::warn!("读取音乐接口设置失败：{error}");
+        Default::default()
+    });
+    let has_session = cookie.is_some() && !music_backend.official_enabled;
+    let mut api = api::MusicApi::new(cookie)?;
+    api.set_official_enabled(music_backend.official_enabled);
     let application = gpui_kit::application()
         .with_http_client(api.http_client())
         .with_assets(assets)
@@ -102,6 +107,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     )
                 });
                 desktop_handles = Some((playback.clone(), library.clone()));
+                let official =
+                    cx.new(|cx| OfficialPage::new(persistence.clone(), music_backend, window, cx));
                 let main_content = cx.new(|cx| {
                     MainContent::new(
                         window,
@@ -109,6 +116,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         library.clone(),
                         playback.clone(),
                         side_panel.clone(),
+                        official,
                         cx,
                     )
                 });

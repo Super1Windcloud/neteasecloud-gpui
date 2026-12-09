@@ -52,6 +52,13 @@ pub enum AppearancePreference {
     Dark,
 }
 
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub(crate) struct MusicBackendPreference {
+    pub official_enabled: bool,
+    pub cli_path: String,
+}
+
 #[derive(Deserialize, Serialize)]
 pub struct PlaybackState {
     #[serde(default)]
@@ -195,6 +202,18 @@ impl Persistence {
 
     pub fn save_appearance(&self, preference: AppearancePreference) -> io::Result<()> {
         write_json(&self.directory, "appearance.json", &preference)
+    }
+
+    pub(crate) fn load_music_backend(&self) -> io::Result<MusicBackendPreference> {
+        match fs::read(self.directory.join("music-backend.json")) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Default::default()),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(crate) fn save_music_backend(&self, preference: &MusicBackendPreference) -> io::Result<()> {
+        write_json(&self.directory, "music-backend.json", preference)
     }
 
     pub fn load_playback(&self) -> Option<PlaybackState> {
@@ -428,6 +447,22 @@ mod tests {
             .unwrap();
         assert!(!timeout.timed_out());
         assert!(directory.path().join("playback.json").is_file());
+    }
+
+    #[test]
+    fn music_backend_defaults_to_builtin_and_round_trips_the_cli_path() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Persistence::at(directory.path().join("data"));
+        assert!(!store.load_music_backend().unwrap().official_enabled);
+        let saved = MusicBackendPreference {
+            official_enabled: true,
+            cli_path: "/some/ncm-cli".into(),
+        };
+        store.save_music_backend(&saved).unwrap();
+        let restored = store.load_music_backend().unwrap();
+        assert!(restored.official_enabled);
+        assert_eq!(restored.cli_path, saved.cli_path);
+        assert_eq!(store.load_session().unwrap(), None);
     }
 
     #[test]

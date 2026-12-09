@@ -3,6 +3,7 @@ mod comment;
 mod endpoints;
 mod heart;
 mod message;
+pub(crate) mod official;
 mod playlist;
 mod recommend;
 mod song;
@@ -14,7 +15,7 @@ use std::{sync::Arc, time::Duration};
 
 pub use client::ApiClient;
 use client::ResponseExt;
-use gpui::Global;
+use gpui::{App, Global};
 use ncm_api_rs::{ApiResponse, NcmError, Query};
 use tokio::runtime::Runtime;
 
@@ -49,6 +50,15 @@ pub struct MusicApi {
 impl Global for MusicApi {}
 
 impl MusicApi {
+    pub(crate) fn official_enabled(cx: &App) -> bool {
+        cx.try_global::<Self>()
+            .is_some_and(|api| api.client.official_enabled())
+    }
+
+    pub(crate) fn set_official_enabled(&mut self, enabled: bool) {
+        self.client.set_official_enabled(enabled);
+    }
+
     pub fn set_session(&mut self, cookie: Option<String>) {
         self.session_generation = self.session_generation.wrapping_add(1);
         self.client = self.client.with_session(cookie.clone());

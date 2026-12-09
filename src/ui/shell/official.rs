@@ -1,0 +1,520 @@
+use gpui::prelude::{FluentBuilder, StatefulInteractiveElement};
+use gpui::*;
+use gpui_kit::base::input::{Input, InputEvent, InputState};
+use gpui_kit::base::{Button, ColorTokens, Theme};
+
+use crate::{
+    api::{
+        MusicApi,
+        official::{Item, Kind, LoginStatus, OfficialCli},
+    },
+    persistence::{MusicBackendPreference, Persistence},
+    state::resource::Resource,
+};
+
+const CLI_GUIDE: &str =
+    "https://developer.music.163.com/st/developer/document?docId=2327e302009c437eb02af48f63d6e514";
+
+pub(super) struct BackendChanged;
+
+pub(crate) struct OfficialPage {
+    persistence: Persistence,
+    preference: MusicBackendPreference,
+    settings_open: bool,
+    cli_path: Entity<InputState>,
+    keyword: Entity<InputState>,
+    results: Resource<Vec<Item>>,
+    login: Resource<LoginStatus>,
+    authorization: Resource<Arc<Image>>,
+    control: Resource<()>,
+    switching: bool,
+    settings_error: Option<String>,
+    heading: String,
+    player_message: Option<String>,
+    scroll: ScrollHandle,
+    _input_subscriptions: [Subscription; 2],
+}
+
+impl EventEmitter<BackendChanged> for OfficialPage {}
+
+impl OfficialPage {
+    pub(crate) fn new(
+        persistence: Persistence,
+        preference: MusicBackendPreference,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let cli_path = cx.new(|cx| {
+            let mut input = InputState::new(window, cx).placeholder("留空自动查找 ncm-cli");
+            input.set_value(preference.cli_path.as_str(), window, cx);
+            input
+        });
+        let keyword = cx.new(|cx| InputState::new(window, cx).placeholder("搜索歌曲或歌单"));
+        let input_subscriptions = [
+            cx.subscribe(&cli_path, |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.login.reset();
+                    this.authorization.reset();
+                    this.settings_error = None;
+                    cx.notify();
+                }
+            }),
+            cx.subscribe(&keyword, |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.search(Kind::Song, cx);
+                }
+            }),
+        ];
+        let mut this = Self {
+            persistence,
+            preference,
+            settings_open: false,
+            cli_path,
+            keyword,
+            results: Resource::new(),
+            login: Resource::new(),
+            authorization: Resource::new(),
+            control: Resource::new(),
+            switching: false,
+            settings_error: None,
+            heading: String::new(),
+            player_message: None,
+            scroll: ScrollHandle::new(),
+            _input_subscriptions: input_subscriptions,
+        };
+        if this.preference.official_enabled {
+            this.check_login(cx);
+        }
+        this
+    }
+
+    pub(super) fn settings_open(&self) -> bool {
+        self.settings_open
+    }
+
+    pub(super) fn toggle_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings_open = !self.settings_open;
+        if self.settings_open && !self.login.is_loading() && self.login.value().is_none() {
+            self.check_login(cx);
+        }
+        cx.notify();
+    }
+
+    fn check_login(&mut self, cx: &mut Context<Self>) {
+        let cli = OfficialCli::new(self.cli_path.read(cx).value().as_ref());
+        self.settings_error = None;
+        self.login.reset();
+        self.login.fetch(
+            "official CLI login check",
+            cx,
+            |page| &mut page.login,
+            async move { cli?.login_status().await },
+        );
+    }
+
+    fn request_login(&mut self, cx: &mut Context<Self>) {
+        let cli = OfficialCli::new(self.cli_path.read(cx).value().as_ref());
+        self.authorization.reset();
+        self.authorization.fetch(
+            "official CLI request authorization",
+            cx,
+            |page| &mut page.authorization,
+            async move { crate::ui::login::login_qr(&cli?.login_url().await?) },
+        );
+    }
+
+    fn switch_backend(&mut self, cx: &mut Context<Self>) {
+        if self.switching || self.control.is_loading() {
+            return;
+        }
+        let enabling = !self.preference.official_enabled;
+        let path = if enabling {
+            self.cli_path.read(cx).value().trim().to_owned()
+        } else {
+            self.preference.cli_path.clone()
+        };
+        let next = MusicBackendPreference {
+            official_enabled: enabling,
+            cli_path: path,
+        };
+        let persistence = self.persistence.clone();
+        self.switching = true;
+        self.settings_error = None;
+        let worker = MusicApi::global(cx).runtime.spawn(async move {
+            if enabling {
+                let status = OfficialCli::new(&next.cli_path)?.login_status().await?;
+                if status != LoginStatus::Ready {
+                    return Err(status.label().to_owned());
+                }
+            }
+            tokio::task::spawn_blocking(move || {
+                persistence
+                    .save_music_backend(&next)
+                    .map_err(|_| "保存音乐接口设置失败".to_owned())?;
+                Ok(next)
+            })
+            .await
+            .map_err(|_| "保存音乐接口设置失败".to_owned())?
+        });
+        cx.spawn(async move |this, cx| {
+            let result = worker
+                .await
+                .unwrap_or_else(|_| Err("切换音乐接口失败".into()));
+            let _ = this.update(cx, |page, cx| {
+                page.switching = false;
+                match result {
+                    Ok(preference) => {
+                        cx.global_mut::<MusicApi>()
+                            .set_official_enabled(preference.official_enabled);
+                        page.preference = preference;
+                        page.results.reset();
+                        page.control.reset();
+                        page.player_message = None;
+                        page.heading.clear();
+                        page.settings_open = false;
+                        cx.emit(BackendChanged);
+                    }
+                    Err(error) => page.settings_error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn search(&mut self, kind: Kind, cx: &mut Context<Self>) {
+        let text = self.keyword.read(cx).value().trim().to_owned();
+        if text.is_empty() {
+            return;
+        }
+        let cli = OfficialCli::new(&self.preference.cli_path);
+        self.begin_results(format!(
+            "{} · {text}",
+            if kind == Kind::Song {
+                "单曲"
+            } else {
+                "歌单"
+            }
+        ));
+        self.results.fetch(
+            "official CLI search",
+            cx,
+            |page| &mut page.results,
+            async move { cli?.search(kind, &text).await },
+        );
+    }
+
+    fn browse(
+        &mut self,
+        title: &'static str,
+        kind: Kind,
+        category: &'static str,
+        command: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        let cli = OfficialCli::new(&self.preference.cli_path);
+        self.begin_results(title.to_owned());
+        self.results.fetch(
+            "official CLI library",
+            cx,
+            |page| &mut page.results,
+            async move {
+                cli?.browse(kind, &[category, command, "--userInput", title])
+                    .await
+            },
+        );
+    }
+
+    fn begin_results(&mut self, heading: String) {
+        self.heading = heading;
+        self.results.reset();
+        self.scroll.set_offset(point(px(0.), px(0.)));
+    }
+
+    fn control(&mut self, args: Vec<String>, message: String, cx: &mut Context<Self>) {
+        if self.switching || self.control.is_loading() {
+            return;
+        }
+        let cli = OfficialCli::new(&self.preference.cli_path);
+        self.player_message = Some(message);
+        self.control.reset();
+        self.control.fetch(
+            "official CLI playback",
+            cx,
+            |page| &mut page.control,
+            async move { cli?.control(&args).await },
+        );
+    }
+
+    fn settings(&self, colors: ColorTokens, cx: &mut Context<Self>) -> impl IntoElement {
+        let busy = self.switching || self.login.is_loading() || self.authorization.is_loading();
+        let active = self.preference.official_enabled;
+        let login_status = self.login.value().copied();
+        let authorization = if login_status == Some(LoginStatus::NotSignedIn) {
+            self.authorization.value().cloned()
+        } else {
+            None
+        };
+        let check_status = if self.login.is_loading() {
+            "正在检测官方 CLI…"
+        } else {
+            self.login
+                .error()
+                .or_else(|| login_status.map(LoginStatus::label))
+                .unwrap_or("")
+        };
+        let switch_label = if self.switching {
+            "切换中…"
+        } else if active {
+            "切回内置模式"
+        } else {
+            "启用官方模式"
+        };
+        div().id("music-backend-settings").size_full().overflow_y_scroll().px_10().py_6()
+            .child(div().max_w(px(620.)).flex().flex_col().gap_4()
+                .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("设置 · 音乐接口"))
+                .child(div().text_sm().text_color(colors.secondary_foreground).child(if active { "当前使用网易云官方 CLI" } else { "当前使用 ncm-api-rs" }))
+                .child(div().text_sm().child("官方模式使用 ncm-cli 的账号授权，音频由 CLI 配置的 mpv 或网易云客户端播放。"))
+                .child(div().flex().flex_col().gap_2()
+                    .child(div().text_sm().child("ncm-cli 路径"))
+                    .when(active || self.switching, |row| {
+                        let path = self.cli_path.read(cx).value();
+                        row.child(div().text_sm().child(if path.is_empty() {
+                            "自动查找 ncm-cli".into()
+                        } else {
+                            path
+                        }))
+                    })
+                    .when(!active && !self.switching, |row| row.child(Input::new(&self.cli_path))))
+                .child(div().text_sm().text_color(colors.secondary_foreground).child("首次使用请安装官方 CLI，在终端运行 ncm-cli configure，并填写 AppID 和 PrivateKey。"))
+                .child(div().flex().flex_wrap().gap_2()
+                    .child(button("ncm-cli-guide", "安装与配置", colors).on_click(|_, _, cx| cx.open_url(CLI_GUIDE)))
+                    .child(button("ncm-cli-check", "检测登录", colors).disabled(busy).on_click(cx.listener(|page, _, _, cx| page.check_login(cx))))
+                    .when(login_status == Some(LoginStatus::NotSignedIn), |row| row.child(
+                        button("ncm-cli-login", "生成登录二维码", colors).disabled(busy).on_click(cx.listener(|page, _, _, cx| page.request_login(cx))),
+                    ))
+                    .child(button("ncm-cli-toggle", switch_label, colors)
+                        .bg(colors.primary).text_color(colors.primary_foreground)
+                        .disabled(busy || self.control.is_loading())
+                        .on_click(cx.listener(|page, _, _, cx| page.switch_backend(cx)))))
+                .child(div().text_sm().text_color(colors.secondary_foreground).child(check_status.to_owned()))
+                .when_some(authorization, |panel, qr| panel
+                    .child(img(qr).size(px(160.)).bg(white()).rounded_md())
+                    .child(div().text_sm().child("请用网易云音乐 App 扫码，确认后点击「检测登录」。")))
+                .when_some(self.authorization.error().or(self.settings_error.as_deref()), |panel, error| panel.child(div().text_sm().child(error.to_owned()))))
+    }
+
+    fn library(&self, colors: ColorTokens, cx: &mut Context<Self>) -> impl IntoElement {
+        let control_busy = self.control.is_loading();
+        div()
+            .size_full()
+            .min_h_0()
+            .px_10()
+            .py_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .text_xl()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("网易云官方 CLI"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(div().w(px(250.)).child(Input::new(&self.keyword)))
+                    .child(
+                        button("official-search-song", "搜单曲", colors)
+                            .on_click(cx.listener(|page, _, _, cx| page.search(Kind::Song, cx))),
+                    )
+                    .child(
+                        button("official-search-playlist", "搜歌单", colors).on_click(
+                            cx.listener(|page, _, _, cx| page.search(Kind::Playlist, cx)),
+                        ),
+                    ),
+            )
+            .child(
+                div().flex().flex_wrap().gap_2().children(
+                    [
+                        (
+                            "official-daily",
+                            "每日推荐",
+                            Kind::Song,
+                            "recommend",
+                            "daily",
+                        ),
+                        (
+                            "official-created",
+                            "我创建的歌单",
+                            Kind::Playlist,
+                            "playlist",
+                            "created",
+                        ),
+                        (
+                            "official-collected",
+                            "我收藏的歌单",
+                            Kind::Playlist,
+                            "playlist",
+                            "collected",
+                        ),
+                    ]
+                    .map(|(id, label, kind, category, action)| {
+                        button(id, label, colors).on_click(cx.listener(move |page, _, _, cx| {
+                            page.browse(label, kind, category, action, cx)
+                        }))
+                    }),
+                ),
+            )
+            .child(
+                div().flex().flex_wrap().gap_2().children(
+                    [
+                        ("prev", "上一首"),
+                        ("pause", "暂停"),
+                        ("resume", "继续"),
+                        ("next", "下一首"),
+                        ("stop", "停止"),
+                    ]
+                    .map(|(command, label)| {
+                        button(command, label, colors)
+                            .disabled(control_busy)
+                            .on_click(cx.listener(move |page, _, _, cx| {
+                                page.control(vec![command.into()], format!("已发送{label}指令"), cx)
+                            }))
+                    }),
+                ),
+            )
+            .when_some(self.playback_status(), |pane, status| {
+                pane.child(
+                    div()
+                        .text_sm()
+                        .text_color(colors.secondary_foreground)
+                        .child(status.to_owned()),
+                )
+            })
+            .when(!self.heading.is_empty(), |pane| {
+                pane.child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(self.heading.clone()),
+                )
+            })
+            .child(
+                div()
+                    .id("official-results")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .child(self.result_rows(colors, cx)),
+            )
+    }
+
+    fn playback_status(&self) -> Option<&str> {
+        if self.control.is_loading() {
+            Some("正在请求外部播放器…")
+        } else {
+            self.control
+                .error()
+                .or(self.player_message.as_deref())
+                .or(self.login.error())
+                .or_else(|| {
+                    self.login
+                        .value()
+                        .filter(|status| **status != LoginStatus::Ready)
+                        .map(|status| status.label())
+                })
+        }
+    }
+
+    fn result_rows(&self, colors: ColorTokens, cx: &mut Context<Self>) -> AnyElement {
+        if self.results.is_loading() {
+            return div().text_sm().child("加载中…").into_any_element();
+        }
+        if let Some(error) = self.results.error() {
+            return div().text_sm().child(error.to_owned()).into_any_element();
+        }
+        let Some(items) = self.results.value() else {
+            return div().into_any_element();
+        };
+        if items.is_empty() {
+            return div().text_sm().child("没有结果").into_any_element();
+        }
+        div()
+            .flex()
+            .flex_col()
+            .children(items.iter().enumerate().map(|(index, item)| {
+                let play = item.play_command();
+                let label = if play.is_some() {
+                    "播放"
+                } else {
+                    "不可播放"
+                };
+                let title = item.name.clone();
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .min_h(px(48.))
+                    .border_b_1()
+                    .border_color(colors.border)
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .child(div().truncate().child(title.clone()))
+                            .when(!item.subtitle.is_empty(), |row| {
+                                row.child(
+                                    div()
+                                        .truncate()
+                                        .text_sm()
+                                        .text_color(colors.secondary_foreground)
+                                        .child(item.subtitle.clone()),
+                                )
+                            }),
+                    )
+                    .child(
+                        button(("official-play", index), label, colors)
+                            .disabled(play.is_none() || self.control.is_loading())
+                            .on_click(cx.listener(move |page, _, _, cx| {
+                                if let Some(args) = &play {
+                                    page.control(args.clone(), format!("已提交播放 · {title}"), cx);
+                                }
+                            })),
+                    )
+            }))
+            .into_any_element()
+    }
+}
+
+impl Render for OfficialPage {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = Theme::global(cx).tokens.colors;
+        if self.settings_open {
+            self.settings(colors, cx).into_any_element()
+        } else {
+            self.library(colors, cx).into_any_element()
+        }
+    }
+}
+
+fn button(id: impl Into<ElementId>, label: &str, colors: ColorTokens) -> Button {
+    Button::new(id)
+        .h(px(30.))
+        .px_3()
+        .rounded_md()
+        .border_1()
+        .border_color(colors.border)
+        .text_size(px(13.))
+        .text_color(colors.foreground)
+        .hover(|style| style.bg(colors.accent))
+        .child(label.to_owned())
+}
+use std::sync::Arc;

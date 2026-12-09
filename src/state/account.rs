@@ -17,6 +17,12 @@ pub struct AccountState {
 }
 
 impl AccountState {
+    pub(crate) fn restore_legacy_session(&mut self, cx: &mut Context<Self>) {
+        if !self.loading && self.profile.user_id == 0 && MusicApi::global(cx).cookie.is_some() {
+            self.refresh(cx);
+        }
+    }
+
     pub fn new(persistence: Persistence, has_session: bool, cx: &mut Context<Self>) -> Self {
         let mut this = Self {
             profile: UserProfile {

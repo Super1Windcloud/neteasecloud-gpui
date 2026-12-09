@@ -180,6 +180,11 @@ impl PlaybackController {
     }
 
     fn handle_media_event(&mut self, event: MediaControlEvent, cx: &mut Context<Self>) {
+        if MusicApi::official_enabled(cx)
+            && !matches!(event, MediaControlEvent::Raise | MediaControlEvent::Quit)
+        {
+            return;
+        }
         match event {
             MediaControlEvent::Play => self.resume(cx),
             MediaControlEvent::Pause => self.pause(cx),
@@ -219,6 +224,10 @@ impl PlaybackController {
 
     fn stop(&mut self) {
         self.cancel_heart();
+        self.stop_audio();
+    }
+
+    fn stop_audio(&mut self) {
         self.cancel_preload();
         // 使停止之前的加载结果失效，防止异步完成后重新开始播放。
         self.state.revision = self.state.revision.wrapping_add(1);
@@ -233,6 +242,25 @@ impl PlaybackController {
         self.state.loading = false;
         self.state.buffering = false;
         self.state.error = None;
+    }
+
+    pub(crate) fn suspend_for_official(&mut self, cx: &mut Context<Self>) {
+        let position = if self.engine.has_source() {
+            self.engine.position().min(self.state.duration)
+        } else {
+            self.state.position
+        };
+        self.cancel_heart_request();
+        self.stop_audio();
+        self.state.position = position;
+        self.save_cache();
+        self.publish(cx, PlaybackEvent::SnapshotChanged);
+    }
+
+    pub(crate) fn restore_after_official(&mut self, cx: &mut Context<Self>) {
+        if let Some(song) = self.current_list_song() {
+            self.load_song(song, self.state.position, false, cx);
+        }
     }
 
     pub fn snapshot(&self) -> &PlaybackSnapshot {
@@ -645,6 +673,9 @@ impl PlaybackController {
         self.state.buffering = false;
         self.state.actual_quality = None;
         self.state.error = None;
+        if MusicApi::official_enabled(cx) {
+            return;
+        }
         self.play_when_ready = play;
         self.state.loading = true;
         let request = if let Some(preload) = self.preload.take() {
@@ -733,6 +764,9 @@ impl PlaybackController {
     }
 
     pub fn resume(&mut self, cx: &mut Context<Self>) {
+        if MusicApi::official_enabled(cx) {
+            return;
+        }
         if self.state.heart_loading && !self.heart_active() && !self.heart_continue {
             self.heart_waiting = true;
         }
@@ -819,6 +853,9 @@ impl PlaybackController {
     }
 
     fn change_song(&mut self, direction: isize, cx: &mut Context<Self>) {
+        if MusicApi::official_enabled(cx) {
+            return;
+        }
         if self.state.heart_loading && !self.heart_active() {
             self.cancel_heart();
         }
@@ -885,6 +922,9 @@ impl PlaybackController {
 
     /// 所有模式共用的入口；Heart 的资格检查和异步推荐也由控制器负责。
     pub fn set_mode(&mut self, mode: PlayMode, cx: &mut Context<Self>) {
+        if MusicApi::official_enabled(cx) {
+            return;
+        }
         if mode == PlayMode::Heart {
             if !self.heart_active() {
                 self.start_heart_mode(cx);

@@ -13,6 +13,20 @@ use crate::{
     state::account::AccountState,
 };
 
+pub(super) fn login_qr(url: &str) -> Result<Arc<Image>, String> {
+    let code = QrCode::new(url.as_bytes()).map_err(|_| "生成二维码失败")?;
+    let svg = code
+        .render::<svg::Color>()
+        .dark_color(svg::Color("#283248"))
+        .light_color(svg::Color("rgba(0,0,0,0)"))
+        .min_dimensions(240, 240)
+        .build();
+    Ok(Arc::new(Image::from_bytes(
+        ImageFormat::Svg,
+        svg.into_bytes(),
+    )))
+}
+
 /// 三份协议的链接，条款文案在网易云官网维护。
 const TERMS: [(&str, &str); 3] = [
     (
@@ -214,19 +228,9 @@ impl LoginWindow {
                         .await
                         .map_err(|_| "二维码请求任务失败".to_string())??;
                     let url = format!("https://music.163.com/login?codekey={key}");
-                    let code = QrCode::new(url.as_bytes()).map_err(|_| "生成二维码失败")?;
-                    // light_color 设为全透明：SVG 默认会铺一层不透明白色衬底。
-                    let svg = code
-                        .render::<svg::Color>()
-                        .dark_color(svg::Color("#283248"))
-                        .light_color(svg::Color("rgba(0,0,0,0)"))
-                        .min_dimensions(240, 240)
-                        .build();
+                    let qr = login_qr(&url)?;
                     this.update_in(cx, |view, window, cx| {
-                        view.qr = Some(Arc::new(Image::from_bytes(
-                            ImageFormat::Svg,
-                            svg.into_bytes(),
-                        )));
+                        view.qr = Some(qr);
                         view.message = "请用网易云音乐 App 扫码".into();
                         window.refresh();
                         cx.notify();

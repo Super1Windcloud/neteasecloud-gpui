@@ -1,6 +1,8 @@
 mod content;
+mod official;
 
 pub use content::MainContent;
+pub(crate) use official::OfficialPage;
 
 use gpui::prelude::StatefulInteractiveElement;
 use gpui::*;
@@ -14,6 +16,7 @@ use super::events::{ContentLayoutChanged, Navigate, NavigationBus, PlaylistMetad
 use super::now_playing::{NowPlaying, NowPlayingPage};
 use super::pages::ContentPage;
 use super::theme::{IconSize, PRESSED_ICON_ALPHA};
+use crate::api::MusicApi;
 use crate::models::{Playlist, Song};
 use crate::playback::{PlaybackController, PlaybackEvent};
 use crate::state::library::MusicLibrary;
@@ -217,6 +220,18 @@ fn playlist_background(tint: Option<Hsla>, backdrop: Backdrop) -> impl IntoEleme
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = Theme::global(cx).tokens.colors;
+        if MusicApi::official_enabled(cx) {
+            return super::components::window_frame(
+                div()
+                    .track_focus(&self.focus_handle)
+                    .relative()
+                    .size_full()
+                    .bg(colors.background)
+                    .child(self.main_content.clone())
+                    .child(self.toast.clone()),
+            )
+            .into_any_element();
+        }
         let tint = self.playlist_tint(window, cx);
         let playback = self.playback.clone();
         let content = div()
@@ -285,7 +300,7 @@ impl Render for MainWindow {
             .children(self.now_playing_page.read(cx).vinyl_overlays(cx))
             // 提示条排在最后：它是全窗口最上层的那一层。
             .child(self.toast.clone());
-        super::components::window_frame(content)
+        super::components::window_frame(content).into_any_element()
     }
 }
 

@@ -7,7 +7,9 @@ use gpui_kit::base::{Button, ColorTokens, History, Scrollbar, ScrollbarMode, The
 use gpui_kit::component::Sizable;
 use gpui_kit::component::avatar::Avatar;
 
+use super::official::{BackendChanged, OfficialPage};
 use super::{HEADER_HEIGHT, HEADER_TOP_INSET, hover_icon, mini_and_window_buttons};
+use crate::api::MusicApi;
 use crate::models::{Playlist, Song};
 use crate::playback::PlaybackController;
 use crate::state::{
@@ -57,6 +59,7 @@ pub struct MainContent {
     library: Entity<MusicLibrary>,
     playback: Entity<PlaybackController>,
     side_panel: Entity<SidePanel>,
+    official: Entity<OfficialPage>,
     page_scroll: HashMap<ContentPage, ScrollHandle>,
     pub(super) playlist_backdrop: Backdrop,
     playing_indicator: PlayingIndicator,
@@ -67,6 +70,7 @@ pub struct MainContent {
     _search_subscription: Subscription,
     _playlist_subscription: Subscription,
     _recommend_subscription: Subscription,
+    _backend_subscription: Subscription,
 }
 
 impl EventEmitter<ContentLayoutChanged> for MainContent {}
@@ -78,6 +82,7 @@ impl MainContent {
         library: Entity<MusicLibrary>,
         playback: Entity<PlaybackController>,
         side_panel: Entity<SidePanel>,
+        official: Entity<OfficialPage>,
         cx: &mut Context<Self>,
     ) -> Self {
         let sidebar = cx.new(|cx| SidebarPage::new(library.clone(), cx));
@@ -184,14 +189,14 @@ impl MainContent {
             .collect();
         let mut history = History::new();
         history.push(ContentPage::Recommend);
-        if !user_profile.read(cx).loading {
+        if !MusicApi::official_enabled(cx) && !user_profile.read(cx).loading {
             playback.update(cx, |playback, cx| {
                 playback.validate_heart_account(user_profile.read(cx).profile.user_id, cx)
             });
         }
         let account_playback = playback.clone();
         let user_profile_subscription = cx.observe(&user_profile, move |this, account, cx| {
-            if !account.read(cx).loading {
+            if !MusicApi::official_enabled(cx) && !account.read(cx).loading {
                 account_playback.update(cx, |playback, cx| {
                     playback.validate_heart_account(account.read(cx).profile.user_id, cx)
                 });
@@ -207,6 +212,29 @@ impl MainContent {
                     .update(cx, |page, cx| page.open(None, None, cx));
                 this.navigate(ContentPage::Recommend, cx);
             }
+            cx.notify();
+        });
+        let backend_subscription = cx.subscribe(&official, |this, _, _: &BackendChanged, cx| {
+            if MusicApi::official_enabled(cx) {
+                if let Some(handle) = this.login_window.take() {
+                    let _ = handle.update(cx, |_, window, _| window.remove_window());
+                }
+                this.playback
+                    .update(cx, PlaybackController::suspend_for_official);
+            } else {
+                this.user_profile
+                    .update(cx, AccountState::restore_legacy_session);
+                let account = this.user_profile.read(cx);
+                let known_user = (!account.loading).then_some(account.profile.user_id);
+                this.playback.update(cx, |playback, cx| {
+                    if let Some(user_id) = known_user {
+                        playback.validate_heart_account(user_id, cx);
+                    }
+                    playback.restore_after_official(cx);
+                });
+                this.revalidate(this.active_page, cx);
+            }
+            cx.emit(ContentLayoutChanged);
             cx.notify();
         });
 
@@ -231,6 +259,7 @@ impl MainContent {
             library,
             playback,
             side_panel,
+            official,
             playlist_backdrop,
             playing_indicator,
             page_scroll: ContentPage::all()
@@ -243,6 +272,7 @@ impl MainContent {
             _search_subscription: search_subscription,
             _playlist_subscription: playlist_subscription,
             _recommend_subscription: recommend_subscription,
+            _backend_subscription: backend_subscription,
         }
     }
 
@@ -632,6 +662,15 @@ impl MainContent {
             )
     }
 
+    fn settings_button(&self, colors: ColorTokens, cx: &Context<Self>) -> Button {
+        hover_icon("header-setting-button", "设置", "icons/setting.svg", colors).on_click(
+            cx.listener(|this, _, _, cx| {
+                this.official.update(cx, OfficialPage::toggle_settings);
+                cx.notify();
+            }),
+        )
+    }
+
     /// 页头空白处拖动窗口，交互控件阻止拖动。
     fn page_header(
         &self,
@@ -690,12 +729,7 @@ impl MainContent {
                             .update(cx, |panel, cx| panel.toggle(SidePanelContent::Messages, cx));
                     })),
             )
-            .child(hover_icon(
-                "header-setting-button",
-                "设置",
-                "icons/setting.svg",
-                colors,
-            ))
+            .child(self.settings_button(colors, cx))
             .child(self.appearance_menu(colors, cx))
             .children(mini_and_window_buttons(
                 "header-mini-button",
@@ -708,6 +742,28 @@ impl MainContent {
 impl Render for MainContent {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = Theme::global(cx).tokens.colors;
+        if MusicApi::official_enabled(cx) || self.official.read(cx).settings_open() {
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(
+                    window_drag_area("official-header")
+                        .h(px(HEADER_HEIGHT))
+                        .pt(px(HEADER_TOP_INSET))
+                        .px_10()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .child(self.settings_button(colors, cx))
+                        .when(!cfg!(target_os = "macos"), |header| {
+                            header.children(super::window_buttons(window, colors))
+                        }),
+                )
+                .child(div().flex_1().min_h_0().child(self.official.clone()))
+                .into_any_element();
+        }
         let active_page = self.active_page;
         let playlist_comments = matches!(
             active_page,
@@ -839,6 +895,7 @@ impl Render for MainContent {
                         },
                     )),
             )
+            .into_any_element()
     }
 }
 

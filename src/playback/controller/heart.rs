@@ -17,14 +17,21 @@ const KEEP_HISTORY: usize = 100;
 
 impl PlaybackController {
     pub(super) fn cancel_heart(&mut self) {
-        self.heart_generation = self.heart_generation.wrapping_add(1);
-        if let Some(request) = self.heart_request.take() {
-            request.abort();
-        }
+        self.cancel_heart_request();
         self.heart = None;
         if self.heart_active() {
             self.state.mode = PlayMode::Sequential;
             self.apply_mode_to_list(PlayMode::Sequential);
+        }
+    }
+
+    pub(super) fn cancel_heart_request(&mut self) {
+        self.heart_generation = self.heart_generation.wrapping_add(1);
+        if let Some(request) = self.heart_request.take() {
+            request.abort();
+        }
+        if !self.heart_active() {
+            self.heart = None;
         }
         self.heart_continue = false;
         self.heart_waiting = false;

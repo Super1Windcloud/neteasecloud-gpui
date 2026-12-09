@@ -1,6 +1,13 @@
 //! 复用 ncm-api-rs 的协议工具，在应用边界保留 HTTP 状态、响应体和登录 Cookie。
 
-use std::{collections::HashMap, sync::LazyLock, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, LazyLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use ncm_api_rs::{
     ApiResponse, NcmError, Query, crypto,
@@ -27,6 +34,7 @@ pub(super) enum Protocol {
 pub struct ApiClient {
     http: reqwest::Client,
     cookie: Option<String>,
+    official_enabled: Arc<AtomicBool>,
 }
 
 impl ApiClient {
@@ -36,14 +44,27 @@ impl ApiClient {
             .use_rustls_tls()
             .connect_timeout(Duration::from_secs(10))
             .build()?;
-        Ok(Self { http, cookie })
+        Ok(Self {
+            http,
+            cookie,
+            official_enabled: Arc::default(),
+        })
     }
 
     pub(crate) fn with_session(&self, cookie: Option<String>) -> Self {
         Self {
             http: self.http.clone(),
             cookie,
+            official_enabled: self.official_enabled.clone(),
         }
+    }
+
+    pub(super) fn official_enabled(&self) -> bool {
+        self.official_enabled.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn set_official_enabled(&self, enabled: bool) {
+        self.official_enabled.store(enabled, Ordering::Relaxed);
     }
 
     pub(super) async fn send(
@@ -53,6 +74,9 @@ impl ApiClient {
         protocol: Protocol,
         query: &Query,
     ) -> Result<ApiResponse, NcmError> {
+        if self.official_enabled() {
+            return Err(NcmError::InvalidParam("当前使用网易云官方 CLI".into()));
+        }
         let route = path
             .strip_prefix("/api/")
             .ok_or_else(|| NcmError::InvalidParam("API 路径缺少 /api/ 前缀".into()))?;
@@ -216,5 +240,25 @@ impl ResponseExt for ApiResponse {
             .into_iter()
             .filter_map(Value::as_str)
             .find(|message| !message.trim().is_empty())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn switching_to_official_blocks_existing_legacy_clients_before_http() {
+        let client = ApiClient::new(None).unwrap();
+        let existing_session = client.with_session(Some("MUSIC_U=fixture".into()));
+        client.set_official_enabled(true);
+        let result = existing_session
+            .send("/api/example", json!({}), Protocol::Weapi, &Query::new())
+            .await;
+        assert!(
+            matches!(result, Err(NcmError::InvalidParam(message)) if message.contains("官方 CLI"))
+        );
+        client.set_official_enabled(false);
+        assert!(!existing_session.official_enabled());
     }
 }

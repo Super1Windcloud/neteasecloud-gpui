@@ -1,0 +1,466 @@
+//! 网易云个人开放平台使用官方 CLI 管理授权、资源 ID 和外部播放器。
+
+use std::{path::Path, process::Stdio, time::Duration};
+
+use serde_json::Value;
+use tokio::{process::Command, sync::Mutex, time::timeout};
+
+const CLI_TIMEOUT: Duration = Duration::from_secs(25);
+// CLI 子进程共用配置和令牌文件。串行运行，避免同时刷新同一份会话。
+static CLI_PROCESS: Mutex<()> = Mutex::const_new(());
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum Kind {
+    Song,
+    Playlist,
+}
+
+impl Kind {
+    fn command(self) -> &'static str {
+        match self {
+            Self::Song => "song",
+            Self::Playlist => "playlist",
+        }
+    }
+}
+
+pub(crate) struct Item {
+    pub name: String,
+    pub subtitle: String,
+    kind: Kind,
+    encrypted_id: Option<String>,
+    original_id: Option<String>,
+    playable: bool,
+}
+
+impl Item {
+    pub fn play_command(&self) -> Option<Vec<String>> {
+        if !self.playable {
+            return None;
+        }
+        let original_id = self.original_id.as_ref()?;
+        let encrypted_id = self.encrypted_id.as_ref()?;
+        Some(vec![
+            "play".into(),
+            format!("--{}", self.kind.command()),
+            "--encrypted-id".into(),
+            encrypted_id.clone(),
+            "--original-id".into(),
+            original_id.clone(),
+        ])
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LoginStatus {
+    Ready,
+    NotSignedIn,
+    NeedsConfiguration,
+}
+
+impl LoginStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ready => "官方 CLI 已登录",
+            Self::NotSignedIn => "请通过官方 CLI 扫码登录",
+            Self::NeedsConfiguration => "请在官方 CLI 中配置 AppID 和 PrivateKey",
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct OfficialCli(String);
+
+impl OfficialCli {
+    pub fn new(path: &str) -> Result<Self, String> {
+        let path = path.trim();
+        if !path.is_empty() && !Path::new(path).is_absolute() {
+            return Err("请输入 ncm-cli 的绝对路径，或留空使用系统 PATH".into());
+        }
+        Ok(Self(path.to_owned()))
+    }
+
+    pub async fn login_status(&self) -> Result<LoginStatus, String> {
+        let output = self
+            .output(&["login", "--check", "--output", "json"])
+            .await?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if stderr.contains("API key 未设置") {
+            return Ok(LoginStatus::NeedsConfiguration);
+        }
+        let body = parse_json(&output.stdout)?;
+        match body["success"].as_bool() {
+            Some(true) if output.status.success() => Ok(LoginStatus::Ready),
+            Some(false) if body["message"].as_str().is_some_and(login_required) => {
+                Ok(LoginStatus::NotSignedIn)
+            }
+            _ => Err(cli_failure(&body)),
+        }
+    }
+
+    pub async fn login_url(&self) -> Result<String, String> {
+        let body = self
+            .json(&["login", "--background", "--output", "json"])
+            .await?;
+        ["qrCodeUrl", "clickableUrl"]
+            .into_iter()
+            .filter_map(|key| body[key].as_str())
+            .find(|url| reqwest::Url::parse(url).is_ok_and(|url| url.scheme() == "https"))
+            .map(str::to_owned)
+            .ok_or_else(|| "官方 CLI 未返回扫码链接，请重新检测登录状态".into())
+    }
+
+    pub async fn search(&self, kind: Kind, keyword: &str) -> Result<Vec<Item>, String> {
+        self.browse(
+            kind,
+            &[
+                "search",
+                kind.command(),
+                "--keyword",
+                keyword,
+                "--limit",
+                "30",
+                "--userInput",
+                &format!(
+                    "搜索{}：{keyword}",
+                    if kind == Kind::Song {
+                        "单曲"
+                    } else {
+                        "歌单"
+                    }
+                ),
+            ],
+        )
+        .await
+    }
+
+    pub async fn browse(&self, kind: Kind, args: &[&str]) -> Result<Vec<Item>, String> {
+        // 在动态命令前指定全局输出格式，兼容带有自身选项的子命令。
+        let mut command = vec!["--output", "json"];
+        command.extend_from_slice(args);
+        let json = self.json(&command).await?;
+        parse_items(kind, &json)
+    }
+
+    pub async fn control(&self, args: &[String]) -> Result<(), String> {
+        let mut command = vec!["--output", "json"];
+        command.extend(args.iter().map(String::as_str));
+        self.json(&command).await.map(drop)
+    }
+
+    async fn json(&self, args: &[&str]) -> Result<Value, String> {
+        let output = self.output(args).await?;
+        let parsed = parse_json(&output.stdout);
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(match parsed {
+                Ok(body) => cli_failure(&body),
+                Err(_) if stderr.contains("API key 未设置") => {
+                    LoginStatus::NeedsConfiguration.label().into()
+                }
+                Err(_) => "官方 CLI 命令执行失败。请检查 CLI 登录、版本和播放器配置".into(),
+            });
+        }
+        let body = parsed?;
+        let bad_code = body
+            .get("code")
+            .is_some_and(|code| code.as_i64() != Some(200) && code.as_str() != Some("200"));
+        if body["success"].as_bool() == Some(false) || bad_code {
+            return Err(cli_failure(&body));
+        }
+        Ok(body)
+    }
+
+    async fn output(&self, args: &[&str]) -> Result<std::process::Output, String> {
+        let mut command = self.command()?;
+        command
+            .args(args)
+            .stdin(Stdio::null())
+            .kill_on_drop(true)
+            .env("NO_COLOR", "1");
+        timeout(CLI_TIMEOUT, async {
+            let _process = CLI_PROCESS.lock().await;
+            command.output().await
+        })
+        .await
+        .map_err(|_| "官方 CLI 请求超时，请重试".to_owned())?
+        .map_err(|error| match error.kind() {
+            std::io::ErrorKind::NotFound => {
+                "找不到 ncm-cli 或 Node.js。请先安装官方 CLI，或填写它的绝对路径".into()
+            }
+            std::io::ErrorKind::PermissionDenied => "无法执行 ncm-cli，请检查文件权限".into(),
+            _ => "启动官方 CLI 失败".into(),
+        })
+    }
+
+    fn command(&self) -> Result<Command, String> {
+        let path = Path::new(&self.0);
+        let mut path = path.to_path_buf();
+        #[cfg(windows)]
+        if self.0.is_empty() {
+            path = std::env::var_os("APPDATA").map_or_else(
+                || "ncm-cli.exe".into(),
+                |app_data| {
+                    Path::new(&app_data).join("npm/node_modules/@music163/ncm-cli/dist/index.js")
+                },
+            );
+        }
+        if path.as_os_str().is_empty() {
+            path = "ncm-cli".into();
+        }
+        let extension = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or_default();
+        // npm 在 Windows 的 .cmd 包装器会经 cmd.exe 解释参数，直接调用 Node 入口。
+        if cfg!(windows)
+            && !["js", "exe"]
+                .iter()
+                .any(|valid| extension.eq_ignore_ascii_case(valid))
+        {
+            return Err("Windows 请选择 ncm-cli 的 dist/index.js 或 ncm-cli.exe".into());
+        }
+        let mut command = if extension.eq_ignore_ascii_case("js") {
+            let mut node = Command::new("node");
+            node.arg(&path);
+            node
+        } else {
+            Command::new(&path)
+        };
+        #[cfg(target_os = "macos")]
+        {
+            // 从 Finder 打开时，应用通常拿不到 npm / Homebrew 的 shell PATH。
+            let search_path = std::env::var_os("PATH").unwrap_or_default();
+            let paths = path
+                .parent()
+                .filter(|parent| parent.is_absolute())
+                .into_iter()
+                .map(Path::to_path_buf)
+                .chain(std::env::split_paths(&search_path))
+                .chain([
+                    "/opt/homebrew/bin".into(),
+                    "/usr/local/bin".into(),
+                    "/usr/bin".into(),
+                ]);
+            if let Ok(search_path) = std::env::join_paths(paths) {
+                command.env("PATH", search_path);
+            }
+        }
+        #[cfg(windows)]
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        Ok(command)
+    }
+}
+
+fn parse_json(stdout: &[u8]) -> Result<Value, String> {
+    // 部分版本在 JSON 前打印日志。逐行尝试对象起点，避免把日志拼进响应。
+    let output = std::str::from_utf8(stdout).map_err(|_| "官方 CLI 返回的内容不是 UTF-8")?;
+    std::iter::once(output)
+        .chain(
+            output
+                .match_indices('\n')
+                .map(|(offset, _)| &output[offset + 1..]),
+        )
+        .filter_map(|tail| serde_json::from_str(tail.trim()).ok())
+        .find(|value: &Value| value.is_object() || value.is_array())
+        .ok_or_else(|| "官方 CLI 未返回 JSON。请确认版本与登录状态".into())
+}
+
+fn login_required(message: &str) -> bool {
+    ["未登录", "请先登录", "登录已过期", "重新登录", "完成登录"]
+        .iter()
+        .any(|text| message.contains(text))
+}
+
+fn cli_failure(body: &Value) -> String {
+    let message = body["message"]
+        .as_str()
+        .or_else(|| body["msg"].as_str())
+        .unwrap_or_default();
+    if login_required(message) {
+        LoginStatus::NotSignedIn.label().into()
+    } else if message.contains("请求总量超限") || message.contains("限流") {
+        "官方开放平台调用额度已用完或请求过于频繁".into()
+    } else if message.contains("mpv") {
+        "官方 CLI 无法使用 mpv。请安装或检查 CLI 的播放器设置".into()
+    } else if message.contains("版权") || message.contains("不可播") || message.contains("无法播放")
+    {
+        "官方 CLI 未能播放此内容，请检查版权和账号权限".into()
+    } else {
+        // CLI 输出可能包含授权地址、请求参数或音源链接，界面与日志只传递固定文案。
+        "官方 CLI 操作失败，请在终端检查 CLI 登录与命令状态".into()
+    }
+}
+
+fn parse_items(kind: Kind, json: &Value) -> Result<Vec<Item>, String> {
+    let field = match kind {
+        Kind::Song => "songs",
+        Kind::Playlist => "playlists",
+    };
+    let mut node = json;
+    for _ in 0..5 {
+        if let Some(items) = node.as_array() {
+            let parsed: Vec<_> = items
+                .iter()
+                .filter_map(|row| parse_item(kind, row))
+                .collect();
+            if parsed.is_empty() && !items.is_empty() {
+                return Err("官方 CLI 返回了无法识别的曲目或歌单".into());
+            }
+            return Ok(parsed);
+        }
+        let Some(next) = [field, "records", "items", "list", "data", "result"]
+            .into_iter()
+            .find_map(|key| {
+                node.get(key)
+                    .filter(|value| value.is_array() || value.is_object())
+            })
+        else {
+            break;
+        };
+        node = next;
+    }
+    Err("官方 CLI 返回的列表格式无法识别".into())
+}
+
+fn parse_item(kind: Kind, row: &Value) -> Option<Item> {
+    let name = row["name"]
+        .as_str()
+        .or_else(|| row["title"].as_str())?
+        .trim();
+    if name.is_empty() {
+        return None;
+    }
+    let original_id = [
+        &row["originalId"],
+        &row["original_id"],
+        &row["originId"],
+        &row["id"],
+    ]
+    .into_iter()
+    .find_map(|id| {
+        id.as_u64()
+            .or_else(|| id.as_str()?.parse().ok())
+            .filter(|id| *id > 0)
+            .map(|id| id.to_string())
+    });
+    let encrypted_id = [&row["encryptedId"], &row["encrypted_id"], &row["id"]]
+        .into_iter()
+        .filter_map(Value::as_str)
+        .find(|id| id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .map(str::to_owned)
+        .or_else(|| match kind {
+            Kind::Playlist => original_id.clone(),
+            Kind::Song => None,
+        });
+    let subtitle = row["artists"]
+        .as_array()
+        .map(|artists| {
+            artists
+                .iter()
+                .filter_map(|artist| artist.as_str().or_else(|| artist["name"].as_str()))
+                .collect::<Vec<_>>()
+                .join(" / ")
+        })
+        .or_else(|| {
+            row["artist"]
+                .as_str()
+                .or_else(|| row["artists"].as_str())
+                .or_else(|| row["creator"]["nickname"].as_str())
+                .map(str::to_owned)
+        })
+        .unwrap_or_default();
+    let playable = row["visible"].as_bool() != Some(false)
+        && row["plLevel"].as_str() != Some("none")
+        && row["playFlag"].as_bool() != Some(false);
+    Some(Item {
+        name: name.to_owned(),
+        subtitle,
+        kind,
+        encrypted_id,
+        original_id,
+        playable,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn official_playback_requires_a_playable_song_and_both_ids() {
+        let response = json!({"success": true, "data": {"records": [
+            {"id": "1CE4E2A5D6869390649E6FF192436A5F", "originalId": "731", "name": "单曲", "artists": [{"name": "艺人"}]},
+            {"id": "1CE4E2A5D6869390649E6FF192436A5F", "originalId": 732, "name": "下架", "visible": false},
+            {"id": 733, "name": "缺加密 ID"}
+        ]}});
+        let items = parse_items(Kind::Song, &response).unwrap();
+        assert_eq!(items[0].subtitle, "艺人");
+        assert_eq!(
+            items[0].play_command().unwrap(),
+            [
+                "play",
+                "--song",
+                "--encrypted-id",
+                "1CE4E2A5D6869390649E6FF192436A5F",
+                "--original-id",
+                "731"
+            ]
+        );
+        assert!(items[1].play_command().is_none());
+        assert!(items[2].play_command().is_none());
+
+        let playlists = parse_items(
+            Kind::Playlist,
+            &json!({"playlists": [{"id": 879, "name": "歌单"}]}),
+        )
+        .unwrap();
+        assert_eq!(
+            playlists[0].play_command().unwrap(),
+            [
+                "play",
+                "--playlist",
+                "--encrypted-id",
+                "879",
+                "--original-id",
+                "879"
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn official_cli_passes_literal_arguments_and_checks_json_business_status() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("fake ncm-cli");
+        fs::write(
+            &path,
+            r#"#!/bin/sh
+if [ "$1" = login ]; then
+    printf '%s\n' '{"success":true}'
+    exit
+fi
+if [ "$3" = search ] && [ "$6" = '中 文 ; $HOME' ]; then
+    printf '%s\n' 'CLI startup info' '{"success":true,"data":{"songs":[]}}'
+    exit
+fi
+printf '%s\n' '{"success":false,"message":"请求总量超限"}'
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        let cli = OfficialCli::new(path.to_str().unwrap()).unwrap();
+        assert!(cli.login_status().await.unwrap() == LoginStatus::Ready);
+        assert!(
+            cli.search(Kind::Song, "中 文 ; $HOME")
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let error = cli.control(&["pause".into()]).await.unwrap_err();
+        assert!(error.contains("额度"));
+    }
+}
